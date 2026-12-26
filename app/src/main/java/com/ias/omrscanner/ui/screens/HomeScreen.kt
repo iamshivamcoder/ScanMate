@@ -125,9 +125,9 @@ fun HomeScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("OMR Scanner", style = MaterialTheme.typography.headlineSmall)
+                        Text("ScanMate", style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            text = if (settings.autoAlignEnabled) "Auto-Align Active · v2.0.3" else "Template Mode · v2.0.3",
+                            text = if (settings.autoAlignEnabled) "Auto-Align Active · v2.0.4" else "Template Mode · v2.0.4",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.secondary
                         )

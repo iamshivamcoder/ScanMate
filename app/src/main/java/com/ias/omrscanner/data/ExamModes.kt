@@ -177,9 +177,17 @@ data class ChangelogRelease(
 )
 
 object AppChangelog {
-    const val VERSION_POLICY = "Versioning: 2.0.1 → 2.0.2 → 2.0.3 → … → 2.0.9 → 2.1.0"
+    const val VERSION_POLICY = "Versioning: 2.0.1 → 2.0.2 → 2.0.3 → 2.0.4 → … → 2.0.9 → 2.1.0"
 
     val RELEASES = listOf(
+        ChangelogRelease(
+            version = "v2.0.4",
+            date = "December 2026",
+            title = "Rebranded to ScanMate",
+            highlights = listOf(
+                "Renamed app, home header, PDF evaluation reports, share labels, backup filenames, and project repository to ScanMate (keeping package ID unchanged so upgrades preserve all your saved keys and scan history)."
+            )
+        ),
         ChangelogRelease(
             version = "v2.0.3",
             date = "December 2026",

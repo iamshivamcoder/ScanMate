@@ -28,5 +28,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "OMRScanner"
+rootProject.name = "ScanMate"
 include(":app")

@@ -685,7 +685,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "application/pdf"
                         putExtra(Intent.EXTRA_STREAM, uri)
-                        putExtra(Intent.EXTRA_SUBJECT, "OMR Report - ${grading.examMode.shortName}")
+                        putExtra(Intent.EXTRA_SUBJECT, "ScanMate Report - ${grading.examMode.shortName}")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
@@ -804,11 +804,11 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/csv"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "OMR Scan Results CSV")
+                putExtra(Intent.EXTRA_SUBJECT, "ScanMate Results CSV")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val chooser = Intent.createChooser(intent, "Export OMR Results").apply {
+            val chooser = Intent.createChooser(intent, "Export ScanMate Results").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             runCatching { ctx.startActivity(chooser) }
@@ -877,7 +877,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                     arr.put(obj)
                 }
                 val dir = java.io.File(ctx.cacheDir, "exports").apply { mkdirs() }
-                val out = java.io.File(dir, "omr_answer_keys_backup.json")
+                val out = java.io.File(dir, "scanmate_answer_keys_backup.json")
                 out.writeText(arr.toString(2))
                 out
             }
@@ -885,7 +885,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "application/json"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "OMR Scanner Answer Keys Backup")
+                putExtra(Intent.EXTRA_SUBJECT, "ScanMate Answer Keys Backup")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

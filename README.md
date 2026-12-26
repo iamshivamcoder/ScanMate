@@ -1,8 +1,8 @@
-# OMR Scanner (Android + OpenCV)
+# ScanMate (Android + OpenCV)
 
 Native Android app (**Kotlin + Jetpack Compose + Material 3 + CameraX + OpenCV 4.10.0**) for scanning, auto-aligning, grading, and reporting Indian Civil Services Prelims OMR sheets.
 
-## Features (v2.0.3)
+## Features (v2.0.4)
 - **Universal Auto-Alignment:** Vertical divider detection + `HoughCircles` + non-overlapping 4-column block selector + harmonic-safe 1D autocorrelation row fitting (works across 80Q, 100Q, 150Q, and 160Q physical sheets regardless of Exam Mode).
 - **Pink & B&W Photocopy Support:** Red-channel isolation erases printed magenta circles/letters while preserving black/blue pen and pencil marks; illumination-normalized grayscale handles B&W photocopies.
 - **Pre-Grade Preview & Key Selection:** Inspect detected bubbles, nudge X/Y offset (`Auto ↔ Template`, sensitivity), select the **Exam Mode / Marking Scheme**, and either choose a saved Answer Key or paste/enter one manually before evaluating.
