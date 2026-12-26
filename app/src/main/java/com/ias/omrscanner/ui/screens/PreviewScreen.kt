@@ -163,7 +163,7 @@ fun PreviewScreen(
                         Icon(
                             Icons.Rounded.Tune,
                             contentDescription = "Fine-tune alignment",
-                            tint = if (showAdjustPanel) BrandAccent else BrandTeal
+                            tint = if (showAdjustPanel) BrandAccent else MaterialTheme.colorScheme.primary
                         )
                     }
                 },
@@ -177,7 +177,13 @@ fun PreviewScreen(
                         if (keyTab == 0) {
                             val selected = answerKeys.firstOrNull { it.id == chosenKeyId }
                             if (selected != null) {
-                                viewModel.evaluatePendingWithSavedKey(selected, onEvaluated)
+                                viewModel.evaluatePendingWithSavedKey(
+                                    key = selected,
+                                    examMode = manualExamMode,
+                                    paperType = manualPaperType,
+                                    applyModeScheme = true,
+                                    onResultReady = onEvaluated
+                                )
                             } else {
                                 viewModel.showMessage("Please select an answer key or switch to Paste Manually.")
                             }
@@ -199,12 +205,13 @@ fun PreviewScreen(
                         .height(50.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = BrandTeal)
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White)
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (keyTab == 0) "Evaluate Sheet" else "Evaluate (${parsedManual.size} Qs)",
+                        text = if (keyTab == 0) "Evaluate (${manualExamMode.shortName})" else "Evaluate (${parsedManual.size} Qs · ${manualExamMode.shortName})",
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        color = Color.White
                     )
                 }
             }
@@ -366,6 +373,62 @@ fun PreviewScreen(
 
             Spacer(Modifier.height(10.dp))
 
+            // Active Marking Scheme Selector (applied directly during evaluation!)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Text(
+                        text = "Marking Scheme: ${manualExamMode.displayName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = String.format(
+                            java.util.Locale.US,
+                            "%dQ · Correct +%.2f · Wrong %.2f · Blank %.2f · %s",
+                            manualExamMode.questionCount,
+                            manualExamMode.correctMarks,
+                            manualExamMode.wrongMarks,
+                            manualExamMode.blankMarks,
+                            manualPaperType.shortLabel
+                        ),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ExamMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = manualExamMode == mode,
+                                onClick = { manualExamMode = mode },
+                                label = { Text(mode.shortName) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.ias.omrscanner.data.PaperType.entries.forEach { pt ->
+                            FilterChip(
+                                selected = manualPaperType == pt,
+                                onClick = { manualPaperType = pt },
+                                label = { Text(pt.label) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
             // Mode Picker: Saved Answer Key vs Paste / Enter Manually
             SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
@@ -416,7 +479,7 @@ fun PreviewScreen(
                                     .fillMaxWidth()
                                     .border(
                                         width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) BrandTeal else MaterialTheme.colorScheme.outline,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                         shape = RoundedCornerShape(12.dp)
                                     )
                                     .clickable { chosenKeyId = key.id }
@@ -438,7 +501,7 @@ fun PreviewScreen(
                                             ) {
                                                 Text(
                                                     text = key.examMode.shortName,
-                                                    color = BrandTeal,
+                                                    color = MaterialTheme.colorScheme.primary,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -446,7 +509,7 @@ fun PreviewScreen(
                                             }
                                             if (key.bookletCode.isNotBlank()) {
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("Set ${key.bookletCode}", fontSize = 11.sp, color = BrandTeal, fontWeight = FontWeight.SemiBold)
+                                                Text("Set ${key.bookletCode}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                                             }
                                         }
                                         Text(
@@ -456,7 +519,7 @@ fun PreviewScreen(
                                         )
                                     }
                                     if (selected) {
-                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = BrandTeal)
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }

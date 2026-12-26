@@ -131,14 +131,10 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         _activePaperType.value = updated.defaultPaperType
     }
 
-    fun cycleThemeMode() {
-        val next = when (_settings.value.themeMode) {
-            ThemeMode.SYSTEM -> ThemeMode.DARK
-            ThemeMode.DARK -> ThemeMode.LIGHT
-            ThemeMode.LIGHT -> ThemeMode.SYSTEM
-        }
+    fun toggleLightDark(isCurrentlyDark: Boolean) {
+        val next = if (isCurrentlyDark) ThemeMode.LIGHT else ThemeMode.DARK
         updateSettings(_settings.value.copy(themeMode = next))
-        _message.value = "Theme: ${next.label}"
+        _message.value = "Switched to ${next.label} Theme"
     }
 
     fun selectExamMode(mode: ExamMode) {
@@ -334,11 +330,33 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun evaluatePendingWithSavedKey(key: AnswerKey, onResultReady: () -> Unit) {
+    fun evaluatePendingWithSavedKey(
+        key: AnswerKey,
+        examMode: ExamMode = _activeExamMode.value,
+        paperType: PaperType = _activePaperType.value,
+        applyModeScheme: Boolean = true,
+        onResultReady: () -> Unit
+    ) {
         val preview = _pendingPreview.value ?: return
         _selectedKeyId.value = key.id
-        _activeExamMode.value = key.examMode
-        finalizeEvaluation(preview, key, onResultReady)
+        _activeExamMode.value = examMode
+        _activePaperType.value = paperType
+
+        // Always apply the selected Exam Mode's official marking scheme when requested
+        // (prevents old saved keys with +2 / -0.67 from overriding BPSC Pre or UPPSC!).
+        val effectiveKey = if (applyModeScheme && examMode != ExamMode.CUSTOM_160) {
+            key.copy(
+                examMode = examMode,
+                paperType = paperType,
+                questionCount = examMode.questionCount,
+                correctMarks = examMode.correctMarks,
+                wrongMarks = examMode.wrongMarks,
+                blankMarks = examMode.blankMarks
+            )
+        } else {
+            key.copy(examMode = examMode, paperType = paperType)
+        }
+        finalizeEvaluation(preview, effectiveKey, onResultReady)
     }
 
     fun evaluatePendingWithManualKey(
@@ -448,8 +466,21 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
 
     fun regradeActiveSession(newKey: AnswerKey) {
         val current = _activeResult.value ?: return
+        val mode = _activeExamMode.value
+        val effective = if (mode != ExamMode.CUSTOM_160) {
+            newKey.copy(
+                examMode = mode,
+                paperType = _activePaperType.value,
+                questionCount = mode.questionCount,
+                correctMarks = mode.correctMarks,
+                wrongMarks = mode.wrongMarks,
+                blankMarks = mode.blankMarks
+            )
+        } else {
+            newKey
+        }
         viewModelScope.launch(Dispatchers.Default) {
-            val grading = OmrGrader.grade(current.detectedAnswers, newKey)
+            val grading = OmrGrader.grade(current.detectedAnswers, effective)
             val annotated = current.warpedBitmap?.let {
                 OmrAnnotator.renderAnnotated(
                     warpedBitmap = it,
@@ -459,7 +490,39 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             _activeResult.value = current.copy(
-                selectedKey = newKey,
+                selectedKey = effective,
+                grading = grading,
+                annotatedBitmap = annotated
+            )
+        }
+    }
+
+    fun regradeActiveWithExamMode(mode: ExamMode) {
+        val current = _activeResult.value ?: return
+        _activeExamMode.value = mode
+        val updatedKey = if (mode != ExamMode.CUSTOM_160) {
+            current.selectedKey.copy(
+                examMode = mode,
+                questionCount = mode.questionCount,
+                correctMarks = mode.correctMarks,
+                wrongMarks = mode.wrongMarks,
+                blankMarks = mode.blankMarks
+            )
+        } else {
+            current.selectedKey.copy(examMode = mode)
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            val grading = OmrGrader.grade(current.detectedAnswers, updatedKey)
+            val annotated = current.warpedBitmap?.let {
+                OmrAnnotator.renderAnnotated(
+                    warpedBitmap = it,
+                    grading = grading,
+                    detectedBookletCode = current.bookletCode,
+                    bubbleCoords = current.bubbleCoords
+                )
+            }
+            _activeResult.value = current.copy(
+                selectedKey = updatedKey,
                 grading = grading,
                 annotatedBitmap = annotated
             )

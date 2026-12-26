@@ -283,7 +283,7 @@ fun SettingsScreen(
                             Spacer(Modifier.width(12.dp))
                             Column {
                                 Text("Changelog", style = MaterialTheme.typography.titleMedium)
-                                Text("See what's new in v2.0.2 (2.0.1 → 2.0.9 → 2.1.0)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("See what's new in v2.0.3 (2.0.1 → 2.0.9 → 2.1.0)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -318,7 +318,7 @@ fun SettingsScreen(
 
             item {
                 SettingsCard {
-                    Text("OMR Scanner v2.0.2", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                    Text("OMR Scanner v2.0.3", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                     Text("Powered by OpenCV 4.10.0 · CameraX · Jetpack Compose", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -352,7 +352,7 @@ private fun SectionLabel(text: String) {
     Text(
         text = text.uppercase(),
         style = MaterialTheme.typography.labelMedium,
-        color = BrandTeal,
+        color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(top = 6.dp, start = 4.dp)
     )

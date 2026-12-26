@@ -1,15 +1,14 @@
 package com.ias.omrscanner.data
 
 /**
- * Official Indian Civil Services Prelims marking schemes (verified December 2026)
- * using exact fractional values to eliminate cumulative rounding drift.
+ * Official Indian Civil Services Prelims marking schemes (exact fractions).
  *
- * Note on BPSC: Official BPSC CCE Prelims is a single 150Q/150-mark paper covering
- * both GS and General Mental Ability (no separate CSAT paper). The 72nd CCE (May 2026
- * notice) introduced mandatory Option E ("Not Attempted") where leaving a row blank
- * carries the same -1/3 penalty as a wrong answer. For pre-72nd PYQs, blank marks
- * default to 0.0 (editable per Answer Key). BPSC_CSAT is provided as an optional
- * aptitude practice preset.
+ * - UPSC Pre GS1: 100Q, +2.0 correct, -2/3 (-0.67) wrong, 0.0 blank, Max 200 (2h)
+ * - UPSC Pre CSAT: 80Q, +2.5 correct, -2.5/3 (-0.83) wrong, 0.0 blank, Max 200, 33% qualifying (66)
+ * - UPPSC Pre GS1: 150Q, +4/3 (+1.33) correct, -4/9 (-0.44) wrong, 0.0 blank, Max 200 (2h)
+ * - UPPSC Pre CSAT: 100Q, +2.0 correct, -2/3 (-0.67) wrong, 0.0 blank, Max 200, 33% qualifying (66)
+ * - BPSC Pre GS: 150Q, +1.0 correct, -1/3 (-0.33) wrong, 0.0 blank, Max 150 (2h)
+ * - Custom 160Q: Editable question count & marks
  */
 enum class ExamMode(
     val id: String,
@@ -35,7 +34,7 @@ enum class ExamMode(
         blankMarks = 0.0,
         maxMarks = 200.0,
         durationMinutes = 120,
-        description = "100Q · +2 / −⅔ (−0.67) · Max 200 · 2h",
+        description = "100Q · +2 / −0.67 (−2/3) · Max 200 · 2h",
         officialNote = "Official UPSC 1/3rd negative marking."
     ),
     UPSC_CSAT(
@@ -49,7 +48,7 @@ enum class ExamMode(
         maxMarks = 200.0,
         durationMinutes = 120,
         qualifyingMarks = 66.0,
-        description = "80Q · +2.5 / −⅚ (−0.83) · 33% Qualifying · 2h",
+        description = "80Q · +2.5 / −0.83 (−5/6) · 33% Qualifying · 2h",
         officialNote = "Qualifying paper: 66/200 (33%) required."
     ),
     UPPCS_PRE(
@@ -62,7 +61,7 @@ enum class ExamMode(
         blankMarks = 0.0,
         maxMarks = 200.0,
         durationMinutes = 120,
-        description = "150Q · +4/3 (+1.33) / −4/9 (−0.44) · Max 200 · 2h",
+        description = "150Q · +1.33 (+4/3) / −0.44 (−4/9) · Max 200 · 2h",
         officialNote = "Official UPPSC 200/150 marks & 1/3rd penalty."
     ),
     UPPSC_CSAT(
@@ -76,36 +75,22 @@ enum class ExamMode(
         maxMarks = 200.0,
         durationMinutes = 120,
         qualifyingMarks = 66.0,
-        description = "100Q · +2 / −⅔ (−0.67) · 33% Qualifying · 2h",
+        description = "100Q · +2 / −0.67 (−2/3) · 33% Qualifying · 2h",
         officialNote = "Official UPPSC CSAT: 66/200 (33%) required."
     ),
     BPSC_PRE(
         id = "BPSC_PRE",
-        displayName = "BPSC Pre · Integrated GS",
+        displayName = "BPSC Pre · General Studies",
         shortName = "BPSC Pre",
         questionCount = 150,
         correctMarks = 1.0,
         wrongMarks = -(1.0 / 3.0),
-        blankMarks = -(1.0 / 3.0), // 72nd CCE Option-E rule (blank row = -1/3)
+        blankMarks = 0.0,
         maxMarks = 150.0,
         durationMinutes = 120,
         qualifyingMarks = 60.0, // 40% minimum qualifying for General category
-        description = "150Q · +1 / −⅓ wrong & blank* · Max 150 · 2h",
-        officialNote = "72nd CCE (May 2026): blank row = −⅓ without Option E. Set blank to 0 for pre-72nd PYQs."
-    ),
-    BPSC_CSAT(
-        id = "BPSC_CSAT",
-        displayName = "BPSC · CSAT / Aptitude",
-        shortName = "BPSC CSAT",
-        questionCount = 100,
-        correctMarks = 2.0,
-        wrongMarks = -(2.0 / 3.0),
-        blankMarks = 0.0,
-        maxMarks = 200.0,
-        durationMinutes = 120,
-        qualifyingMarks = 66.0,
-        description = "100Q · +2 / −⅔ · Practice Preset · 2h",
-        officialNote = "Practice mode: official BPSC CCE has no separate CSAT paper (aptitude is inside GS 150Q)."
+        description = "150Q · +1 / −0.33 (−1/3) · Max 150 · 2h",
+        officialNote = "Single GS paper of 150Q / 150 marks. No separate CSAT paper."
     ),
     CUSTOM_160(
         id = "CUSTOM_160",
@@ -121,16 +106,13 @@ enum class ExamMode(
         officialNote = "Customize question count and marks per answer key."
     );
 
-    /**
-     * Effective blank penalty for a given paper type: pre-72nd BPSC PYQs commonly use 0.0,
-     * while BPSC 72nd+ Mocks apply the mandatory Option-E -1/3 blank penalty.
-     */
-    fun defaultBlankMarksFor(paperType: PaperType): Double =
-        if (this == BPSC_PRE && paperType == PaperType.PYQ) 0.0 else blankMarks
+    fun defaultBlankMarksFor(paperType: PaperType): Double = blankMarks
 
     companion object {
-        fun fromId(id: String?): ExamMode =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: UPSC_GS1
+        fun fromId(id: String?): ExamMode = when {
+            id.equals("BPSC_CSAT", ignoreCase = true) -> BPSC_PRE
+            else -> entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: UPSC_GS1
+        }
     }
 }
 
@@ -195,23 +177,27 @@ data class ChangelogRelease(
 )
 
 object AppChangelog {
-    const val VERSION_POLICY = "Versioning: 2.0.1 → 2.0.2 → … → 2.0.9 → 2.1.0"
+    const val VERSION_POLICY = "Versioning: 2.0.1 → 2.0.2 → 2.0.3 → … → 2.0.9 → 2.1.0"
 
     val RELEASES = listOf(
         ChangelogRelease(
+            version = "v2.0.3",
+            date = "December 2026",
+            title = "Marking Scheme Fix, BPSC Cleanup & Dark Theme Fix",
+            highlights = listOf(
+                "FIXED BPSC Prelims scheme: 150 questions, 150 marks, 2 hours, +1 correct, −1/3 (−0.33) wrong, 0 blank.",
+                "REMOVED non-existent BPSC CSAT mode (legacy saved records safely map to BPSC Pre; stale sample key deleted via DB v4 migration).",
+                "FIXED marking scheme application bug: evaluation now explicitly applies the selected Exam Mode's official marking scheme (+1/−0.33, +1.33/−0.44, +2.5/−0.83, +2/−0.67) instead of getting stuck on old saved keys' +2/−0.67.",
+                "ADDED live Exam Mode / Marking Scheme selector on both Pre-Grade Preview and Result screens (switching modes re-grades instantly).",
+                "FIXED Dark Theme toggle on Home to immediately flip between actual Light and Dark states (instead of silently cycling System → Dark with no visual change), updated system status/navigation bars, and fixed dark-on-dark icon/text contrast across all screens."
+            )
+        ),
+        ChangelogRelease(
             version = "v2.0.2",
             date = "December 2026",
-            title = "Official Marking Schemes, CSAT Modes, PYQ/Mock Toggle & Dark Theme",
+            title = "Official Marking Schemes, UPPSC CSAT, PYQ/Mock Toggle & Dark Theme",
             highlights = listOf(
-                "FIXED official marking schemes with exact fractions (no rounding drift): UPSC GS1 (+2/−⅔), UPSC CSAT (+2.5/−⅚), UPPSC GS1 (+4/3, −4/9), UPPSC CSAT (+2/−⅔), and BPSC 72nd CCE (+1/−⅓ wrong & −⅓ blank without Option E).",
-                "ADDED UPPSC Pre CSAT (GS II, 100Q, 33% qualifying) and BPSC CSAT / Aptitude practice mode (clearly noted that official BPSC CCE is a single integrated 150Q paper).",
-                "ADDED PYQ / Mock toggle across every Exam Mode (Home, Scan, Preview, Keys, History, Analytics, CSV, and PDF Reports). BPSC PYQ automatically uses 0 blank penalty for pre-72nd papers.",
-                "ADDED full Material 3 Dark Theme toggle (System / Light / Dark) in Settings plus a quick theme button on Home.",
-                "NEW: PYQ vs Mock side-by-side comparison card in Analytics.",
-                "NEW: Score Impact breakdown (Gross Positive Marks, Negative Penalty Lost, Attempt Rate %) in Result & PDF reports.",
-                "NEW: Built-in 2-hour Exam Practice Timer dialog on Home (Start / Pause / Reset).",
-                "NEW: Answer Key Duplicate & Share-as-Text actions in Keys screen.",
-                "NEW: JSON Backup & Share for all saved Answer Keys from Settings."
+                "Added exact fractional marking schemes, UPPSC Pre CSAT (100Q), PYQ/Mock toggle, Material 3 Dark Theme, PYQ vs Mock Analytics, Score Impact breakdown, 2h Exam Timer, Key Duplicate/Share, and JSON Backup."
             )
         ),
         ChangelogRelease(
@@ -219,10 +205,7 @@ object AppChangelog {
             date = "December 2026",
             title = "Pre-Grade Preview, Autocorrelation Auto-Align & Bug Fixes",
             highlights = listOf(
-                "NEW Pre-Grade Preview flow: preview aligned bubbles first, then choose a saved Answer Key or paste/enter one manually before evaluating.",
-                "FIXED Auto-Alignment root cause using harmonic-safe 1D autocorrelation so 160Q sheets align cleanly regardless of Exam Mode.",
-                "FIXED upside-down false triggers, duplicate fallback paper quads, PDF score/badge overlap, and saved scan stats after deleting a key.",
-                "IMPROVED: Manual alignment nudge (X/Y + Auto/Template + sensitivity), tap-to-override bubbles, Exam Mode filters & direct PDF export in History, and cutoff line in Analytics."
+                "Added Pre-Grade Preview flow, harmonic-safe 1D autocorrelation Auto-Alignment, manual nudge controls, tap-to-override bubbles, History filters, direct PDF export, and cutoff line in Analytics."
             )
         ),
         ChangelogRelease(

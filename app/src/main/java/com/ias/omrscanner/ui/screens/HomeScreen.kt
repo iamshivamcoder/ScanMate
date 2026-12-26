@@ -127,7 +127,7 @@ fun HomeScreen(
                     Column {
                         Text("OMR Scanner", style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            text = if (settings.autoAlignEnabled) "Auto-Align Active · v2.0.2" else "Template Mode · v2.0.2",
+                            text = if (settings.autoAlignEnabled) "Auto-Align Active · v2.0.3" else "Template Mode · v2.0.3",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -137,9 +137,10 @@ fun HomeScreen(
                     IconButton(onClick = { showTimerDialog = true }) {
                         Icon(Icons.Rounded.Timer, contentDescription = "Exam timer", tint = MaterialTheme.colorScheme.primary)
                     }
-                    IconButton(onClick = { viewModel.cycleThemeMode() }) {
+                    val isDark = com.ias.omrscanner.ui.theme.effectiveIsDarkTheme(settings.themeMode)
+                    IconButton(onClick = { viewModel.toggleLightDark(isDark) }) {
                         Icon(
-                            imageVector = if (settings.themeMode == ThemeMode.DARK) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                            imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                             contentDescription = "Switch theme",
                             tint = MaterialTheme.colorScheme.primary
                         )

@@ -2,17 +2,16 @@
 
 Native Android app (**Kotlin + Jetpack Compose + Material 3 + CameraX + OpenCV 4.10.0**) for scanning, auto-aligning, grading, and reporting Indian Civil Services Prelims OMR sheets.
 
-## Features (v2.0.2)
+## Features (v2.0.3)
 - **Universal Auto-Alignment:** Vertical divider detection + `HoughCircles` + non-overlapping 4-column block selector + harmonic-safe 1D autocorrelation row fitting (works across 80Q, 100Q, 150Q, and 160Q physical sheets regardless of Exam Mode).
 - **Pink & B&W Photocopy Support:** Red-channel isolation erases printed magenta circles/letters while preserving black/blue pen and pencil marks; illumination-normalized grayscale handles B&W photocopies.
-- **Pre-Grade Preview & Key Selection:** Inspect detected bubbles, nudge X/Y offset (`Auto ↔ Template`, sensitivity), and either choose a saved Answer Key or paste/enter one manually before evaluating.
-- **Official Exam Modes (exact fractional marking, verified Dec 2026):**
-  - **UPSC Pre · GS Paper I:** 100Q · `+2 / −⅔` · Max 200
-  - **UPSC Pre · CSAT (GS II):** 80Q · `+2.5 / −⅚` · Max 200 · 33% Qualifying (`66`)
-  - **UPPSC Pre · GS Paper I:** 150Q · `+4/3 / −4/9` · Max 200
-  - **UPPSC Pre · CSAT (GS II):** 100Q · `+2 / −⅔` · Max 200 · 33% Qualifying (`66`)
-  - **BPSC Pre · Integrated GS:** 150Q · `+1 / −⅓` wrong & `−⅓` blank (72nd CCE Option-E rule; auto-switches blank to `0` for pre-72nd PYQs) · Max 150
-  - **BPSC · CSAT / Aptitude (Practice):** 100Q · `+2 / −⅔` · Max 200 *(note: official BPSC CCE has no separate CSAT paper)*
+- **Pre-Grade Preview & Key Selection:** Inspect detected bubbles, nudge X/Y offset (`Auto ↔ Template`, sensitivity), select the **Exam Mode / Marking Scheme**, and either choose a saved Answer Key or paste/enter one manually before evaluating.
+- **Official Exam Modes (exact fractional marking):**
+  - **UPSC Pre · GS Paper I:** 100Q · `+2 / −2/3 (−0.67)` · Max 200 · 2h
+  - **UPSC Pre · CSAT (GS II):** 80Q · `+2.5 / −5/6 (−0.83)` · Max 200 · 33% Qualifying (`66`)
+  - **UPPSC Pre · GS Paper I:** 150Q · `+4/3 (+1.33) / −4/9 (−0.44)` · Max 200 · 2h
+  - **UPPSC Pre · CSAT (GS II):** 100Q · `+2 / −2/3 (−0.67)` · Max 200 · 33% Qualifying (`66`)
+  - **BPSC Pre · General Studies:** 150Q · `+1 / −1/3 (−0.33)` wrong · `0` blank · Max 150 · 2h
   - **Custom / 160Q Sheet:** Editable question count and marks
 - **PYQ / Mock Toggle:** Track and compare PYQ papers vs Mock tests across Home, Keys, Preview, Result, History, Analytics, CSV, and PDF.
 - **Downloadable A4 PDF Reports:** Saves directly to `Downloads/` (with Share PDF) containing score impact, CSAT qualifying status, embedded annotated sheet, and Q1–QN table.

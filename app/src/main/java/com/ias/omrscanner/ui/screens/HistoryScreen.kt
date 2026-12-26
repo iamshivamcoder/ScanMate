@@ -104,7 +104,7 @@ fun HistoryScreen(
                         Icon(
                             imageVector = Icons.Rounded.FileDownload,
                             contentDescription = "Export CSV",
-                            tint = if (filtered.isNotEmpty()) BrandTeal else SlateMuted
+                            tint = if (filtered.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
@@ -237,7 +237,7 @@ fun HistoryScreen(
                                                 Text(
                                                     text = "Set ${record.bookletCode}",
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    color = BrandTeal,
+                                                    color = MaterialTheme.colorScheme.primary,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
@@ -267,7 +267,7 @@ fun HistoryScreen(
                                             text = String.format(Locale.US, "%.2f", record.totalMarks),
                                             fontSize = 18.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = BrandTeal
+                                            color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
                                             text = String.format(Locale.US, "%.0f%% acc", record.accuracyPercent),
@@ -279,7 +279,7 @@ fun HistoryScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.PictureAsPdf,
                                             contentDescription = "Download PDF",
-                                            tint = BrandTeal
+                                            tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                     IconButton(onClick = { deleteConfirm = record }) {

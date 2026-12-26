@@ -74,6 +74,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ias.omrscanner.data.ExamMode
 import com.ias.omrscanner.data.QuestionOutcome
 import com.ias.omrscanner.data.QuestionResult
 import com.ias.omrscanner.omr.OmrGrader
@@ -160,12 +161,12 @@ fun ResultScreen(
                     IconButton(
                         onClick = { viewModel.downloadOrSharePdf(shareAfter = false, rollInput, bookletInput, subjectInput) }
                     ) {
-                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = "Download PDF report", tint = BrandTeal)
+                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = "Download PDF report", tint = MaterialTheme.colorScheme.primary)
                     }
                     IconButton(
                         onClick = { viewModel.downloadOrSharePdf(shareAfter = true, rollInput, bookletInput, subjectInput) }
                     ) {
-                        Icon(Icons.Rounded.Share, contentDescription = "Share PDF report", tint = BrandTeal)
+                        Icon(Icons.Rounded.Share, contentDescription = "Share PDF report", tint = MaterialTheme.colorScheme.primary)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -342,6 +343,26 @@ fun ResultScreen(
                         StatBadge("Wrong", g.wrongCount, OutcomeWrong, Color.White, Modifier.weight(1f))
                         StatBadge("Blank", g.blankCount, OutcomeBlank, Color.White, Modifier.weight(1f))
                         StatBadge("Multi", g.multiMarkedCount, OutcomeMulti, Color.White, Modifier.weight(1f))
+                    }
+                }
+            }
+
+            // Live Exam Mode / Marking Scheme switcher (re-grades instantly!)
+            if (current.savedRecordId == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ExamMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = g.examMode == mode,
+                            onClick = { viewModel.regradeActiveWithExamMode(mode) },
+                            label = { Text(mode.shortName) }
+                        )
                     }
                 }
             }

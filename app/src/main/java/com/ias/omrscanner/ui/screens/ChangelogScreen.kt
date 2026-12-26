@@ -75,7 +75,7 @@ fun ChangelogScreen(onBack: () -> Unit) {
                     Text(
                         text = AppChangelog.VERSION_POLICY,
                         style = MaterialTheme.typography.labelMedium,
-                        color = BrandTeal,
+                        color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
@@ -102,7 +102,7 @@ fun ChangelogScreen(onBack: () -> Unit) {
                             ) {
                                 Text(
                                     text = rel.version,
-                                    color = if (isLatest) Color.White else BrandTeal,
+                                    color = if (isLatest) Color.White else MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.labelMedium,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)

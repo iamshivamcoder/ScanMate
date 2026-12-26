@@ -9,7 +9,7 @@ import org.json.JSONArray
 import java.io.File
 
 /**
- * SQLite store for Answer Keys and Scan History with non-destructive v1 -> v2 -> v3 migrations.
+ * SQLite store for Answer Keys and Scan History with non-destructive v1 -> v2 -> v3 -> v4 migrations.
  */
 class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -66,23 +66,27 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
-            runCatching {
-                db.execSQL("ALTER TABLE answer_keys ADD COLUMN exam_mode TEXT NOT NULL DEFAULT 'CUSTOM_160'")
-            }
-            runCatching {
-                db.execSQL("ALTER TABLE scan_records ADD COLUMN exam_mode TEXT NOT NULL DEFAULT 'CUSTOM_160'")
-            }
-            runCatching {
-                db.execSQL("ALTER TABLE scan_records ADD COLUMN alignment_mode TEXT NOT NULL DEFAULT 'TEMPLATE'")
-            }
+            runCatching { db.execSQL("ALTER TABLE answer_keys ADD COLUMN exam_mode TEXT NOT NULL DEFAULT 'CUSTOM_160'") }
+            runCatching { db.execSQL("ALTER TABLE scan_records ADD COLUMN exam_mode TEXT NOT NULL DEFAULT 'CUSTOM_160'") }
+            runCatching { db.execSQL("ALTER TABLE scan_records ADD COLUMN alignment_mode TEXT NOT NULL DEFAULT 'TEMPLATE'") }
         }
         if (oldVersion < 3) {
-            runCatching {
-                db.execSQL("ALTER TABLE answer_keys ADD COLUMN paper_type TEXT NOT NULL DEFAULT 'MOCK'")
-            }
-            runCatching {
-                db.execSQL("ALTER TABLE scan_records ADD COLUMN paper_type TEXT NOT NULL DEFAULT 'MOCK'")
-            }
+            runCatching { db.execSQL("ALTER TABLE answer_keys ADD COLUMN paper_type TEXT NOT NULL DEFAULT 'MOCK'") }
+            runCatching { db.execSQL("ALTER TABLE scan_records ADD COLUMN paper_type TEXT NOT NULL DEFAULT 'MOCK'") }
+        }
+        if (oldVersion < 4) {
+            // Remove non-existent BPSC CSAT sample key & remap any user records safely to BPSC_PRE
+            runCatching { db.execSQL("DELETE FROM answer_keys WHERE name = 'Sample BPSC CSAT Practice (100Q)'") }
+            runCatching { db.execSQL("UPDATE answer_keys SET exam_mode = 'BPSC_PRE', question_count = 150, correct_marks = 1.0, wrong_marks = -0.3333333333333333, blank_marks = 0.0 WHERE exam_mode = 'BPSC_CSAT'") }
+            runCatching { db.execSQL("UPDATE scan_records SET exam_mode = 'BPSC_PRE' WHERE exam_mode = 'BPSC_CSAT'") }
+            // Fix BPSC_PRE blank marks default to 0.0 and normalize exact fractions on existing exam-mode keys
+            runCatching { db.execSQL("UPDATE answer_keys SET correct_marks = 2.0, wrong_marks = -0.6666666666666666, blank_marks = 0.0 WHERE exam_mode = 'UPSC_GS1' AND ABS(wrong_marks + 0.66) < 0.02") }
+            runCatching { db.execSQL("UPDATE answer_keys SET correct_marks = 2.5, wrong_marks = -0.8333333333333334, blank_marks = 0.0 WHERE exam_mode = 'UPSC_CSAT'") }
+            runCatching { db.execSQL("UPDATE answer_keys SET correct_marks = 1.3333333333333333, wrong_marks = -0.4444444444444444, blank_marks = 0.0 WHERE exam_mode = 'UPPCS_PRE'") }
+            runCatching { db.execSQL("UPDATE answer_keys SET correct_marks = 2.0, wrong_marks = -0.6666666666666666, blank_marks = 0.0 WHERE exam_mode = 'UPPSC_CSAT'") }
+            runCatching { db.execSQL("UPDATE answer_keys SET correct_marks = 1.0, wrong_marks = -0.3333333333333333, blank_marks = 0.0 WHERE exam_mode = 'BPSC_PRE'") }
+            // Ensure upgraded v1/v2 installs have a sample key for every official mode
+            ensureSampleKeysExist(db)
         }
     }
 
@@ -91,30 +95,63 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             OmrTemplate.OPTION_LABELS[idx % 4]
         }
         val seeds = listOf(
-            Triple(ExamMode.UPSC_GS1, PaperType.MOCK, "Sample UPSC GS1 (100Q)"),
-            Triple(ExamMode.UPSC_CSAT, PaperType.MOCK, "Sample UPSC CSAT (80Q)"),
-            Triple(ExamMode.UPPCS_PRE, PaperType.MOCK, "Sample UPPSC GS1 (150Q)"),
-            Triple(ExamMode.UPPSC_CSAT, PaperType.MOCK, "Sample UPPSC CSAT (100Q)"),
-            Triple(ExamMode.BPSC_PRE, PaperType.MOCK, "Sample BPSC Pre (150Q)"),
-            Triple(ExamMode.BPSC_CSAT, PaperType.MOCK, "Sample BPSC CSAT Practice (100Q)")
+            ExamMode.UPSC_GS1 to "Sample UPSC GS1 (100Q)",
+            ExamMode.UPSC_CSAT to "Sample UPSC CSAT (80Q)",
+            ExamMode.UPPCS_PRE to "Sample UPPSC GS1 (150Q)",
+            ExamMode.UPPSC_CSAT to "Sample UPPSC CSAT (100Q)",
+            ExamMode.BPSC_PRE to "Sample BPSC Pre (150Q)"
         )
         val now = System.currentTimeMillis()
-        for ((offset, triple) in seeds.withIndex()) {
-            val (mode, paperType, label) = triple
-            val values = ContentValues().apply {
-                put("name", label)
-                put("booklet_code", "")
-                put("exam_mode", mode.id)
-                put("paper_type", paperType.id)
-                put("question_count", mode.questionCount)
-                put("correct_marks", mode.correctMarks)
-                put("wrong_marks", mode.wrongMarks)
-                put("blank_marks", mode.defaultBlankMarksFor(paperType))
-                put("answers_json", encodeKeyAnswers(sampleAnswers))
-                put("updated_at", now - offset * 1000L)
-            }
-            db.insert("answer_keys", null, values)
+        for ((offset, pair) in seeds.withIndex()) {
+            val (mode, label) = pair
+            insertSampleKey(db, mode, label, sampleAnswers, now - offset * 1000L)
         }
+    }
+
+    private fun ensureSampleKeysExist(db: SQLiteDatabase) {
+        val existingModes = mutableSetOf<String>()
+        db.rawQuery("SELECT DISTINCT exam_mode FROM answer_keys", null).use { c ->
+            while (c.moveToNext()) existingModes.add(c.getString(0))
+        }
+        val sampleAnswers = List(OmrTemplate.QUESTION_COUNT) { idx ->
+            OmrTemplate.OPTION_LABELS[idx % 4]
+        }
+        val seeds = listOf(
+            ExamMode.UPSC_GS1 to "Sample UPSC GS1 (100Q)",
+            ExamMode.UPSC_CSAT to "Sample UPSC CSAT (80Q)",
+            ExamMode.UPPCS_PRE to "Sample UPPSC GS1 (150Q)",
+            ExamMode.UPPSC_CSAT to "Sample UPPSC CSAT (100Q)",
+            ExamMode.BPSC_PRE to "Sample BPSC Pre (150Q)"
+        )
+        val now = System.currentTimeMillis()
+        for ((offset, pair) in seeds.withIndex()) {
+            val (mode, label) = pair
+            if (mode.id !in existingModes) {
+                insertSampleKey(db, mode, label, sampleAnswers, now - offset * 1000L)
+            }
+        }
+    }
+
+    private fun insertSampleKey(
+        db: SQLiteDatabase,
+        mode: ExamMode,
+        label: String,
+        answers: List<String>,
+        timestamp: Long
+    ) {
+        val values = ContentValues().apply {
+            put("name", label)
+            put("booklet_code", "")
+            put("exam_mode", mode.id)
+            put("paper_type", PaperType.MOCK.id)
+            put("question_count", mode.questionCount)
+            put("correct_marks", mode.correctMarks)
+            put("wrong_marks", mode.wrongMarks)
+            put("blank_marks", mode.blankMarks)
+            put("answers_json", encodeKeyAnswers(answers))
+            put("updated_at", timestamp)
+        }
+        db.insert("answer_keys", null, values)
     }
 
     fun getAllAnswerKeys(): List<AnswerKey> {
@@ -247,7 +284,7 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     companion object {
         private const val DB_NAME = "omr_scanner.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         private fun encodeKeyAnswers(answers: List<String>): String {
             val arr = JSONArray()

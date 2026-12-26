@@ -104,8 +104,26 @@ class OmrGraderTest {
         val bpsc = com.ias.omrscanner.data.ExamMode.BPSC_PRE
         assertEquals(150, bpsc.questionCount)
         assertEquals(150.0, bpsc.maxMarks, 0.01)
-        assertEquals(-(1.0 / 3.0), bpsc.defaultBlankMarksFor(com.ias.omrscanner.data.PaperType.MOCK), 0.0001)
-        assertEquals(0.0, bpsc.defaultBlankMarksFor(com.ias.omrscanner.data.PaperType.PYQ), 0.0001)
+        assertEquals(1.0, bpsc.correctMarks, 0.0001)
+        assertEquals(-(1.0 / 3.0), bpsc.wrongMarks, 0.0001)
+        assertEquals(0.0, bpsc.blankMarks, 0.0001)
+
+        // Legacy BPSC_CSAT id remaps safely to BPSC_PRE
+        assertEquals(bpsc, com.ias.omrscanner.data.ExamMode.fromId("BPSC_CSAT"))
+
+        // Verify BPSC grading: 90 correct (+90), 30 wrong (-10), 30 blank (0) = 80.00 exactly
+        val bpscKey = AnswerKey(name = "BPSC Test", examMode = bpsc, answers = List(160) { "A" })
+        val bpscDetected = List(160) { i ->
+            when {
+                i < 90 -> listOf(0)
+                i < 120 -> listOf(1)
+                else -> emptyList()
+            }
+        }
+        val bpscSummary = OmrGrader.grade(bpscDetected, bpscKey)
+        assertEquals(80.0, bpscSummary.totalMarks, 0.001)
+        assertEquals(90.0, bpscSummary.positiveMarks, 0.001)
+        assertEquals(10.0, bpscSummary.negativeMarksDeducted, 0.001)
 
         val csatAnswers = List(160) { "A" }
         val csatKey = AnswerKey(name = "CSAT Key", examMode = csat, answers = csatAnswers)

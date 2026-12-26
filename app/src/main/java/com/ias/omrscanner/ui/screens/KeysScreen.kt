@@ -128,7 +128,7 @@ fun KeysScreen(viewModel: OmrViewModel) {
                             .fillMaxWidth()
                             .border(
                                 width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) BrandTeal else MaterialTheme.colorScheme.outline,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                 shape = RoundedCornerShape(14.dp)
                             )
                             .clickable { viewModel.selectActiveKey(key.id) }
@@ -487,10 +487,10 @@ private fun AnswerKeyEditorDialog(
                                             modifier = Modifier
                                                 .size(36.dp)
                                                 .clip(CircleShape)
-                                                .background(if (selected) BrandTeal else Color.Transparent)
+                                                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
                                                 .border(
                                                     width = 1.5.dp,
-                                                    color = if (selected) BrandTeal else MaterialTheme.colorScheme.outline,
+                                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                                     shape = CircleShape
                                                 )
                                                 .clickable {
