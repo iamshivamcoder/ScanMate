@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -26,6 +27,160 @@ data class PdfReportResult(
     val shareFile: File,
     val savedLocationLabel: String
 )
+
+data class ManagedPdfReport(
+    val fileName: String,
+    val sizeBytes: Long,
+    val createdAtMillis: Long,
+    val internalFile: File? = null,
+    val mediaStoreUri: Uri? = null,
+    val inDownloads: Boolean = false
+)
+
+/**
+ * Lists, resolves URIs for, and deletes all downloaded/saved ScanMate PDF reports.
+ * Handles Android 10+ Scoped Storage (MediaStore.Downloads) plus permanent internal copies
+ * in files/reports/ and legacy cache/exports/ files.
+ */
+object PdfReportStore {
+
+    fun listReports(context: Context): List<ManagedPdfReport> {
+        val byName = linkedMapOf<String, ManagedPdfReport>()
+
+        // 1. Permanent internal copies (files/reports/)
+        val reportsDir = File(context.filesDir, "reports")
+        if (reportsDir.exists()) {
+            reportsDir.listFiles { f -> f.isFile && f.extension.equals("pdf", ignoreCase = true) }
+                ?.forEach { f ->
+                    byName[f.name] = ManagedPdfReport(
+                        fileName = f.name,
+                        sizeBytes = f.length(),
+                        createdAtMillis = f.lastModified(),
+                        internalFile = f,
+                        mediaStoreUri = null,
+                        inDownloads = false
+                    )
+                }
+        }
+
+        // 2. Public Downloads entries created by this app (API 29+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.Downloads._ID,
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.SIZE,
+                    MediaStore.Downloads.DATE_MODIFIED
+                )
+                val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? OR ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+                val args = arrayOf("ScanMate_Report_%.pdf", "OMR_Report_%.pdf")
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    args,
+                    "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    val idCol = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                    val nameCol = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                    val sizeCol = c.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+                    val modCol = c.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
+                    while (c.moveToNext()) {
+                        val id = c.getLong(idCol)
+                        val name = c.getString(nameCol) ?: continue
+                        val size = c.getLong(sizeCol)
+                        val modMs = c.getLong(modCol) * 1000L
+                        val uri = android.content.ContentUris.withAppendedId(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            id
+                        )
+                        val existing = byName[name]
+                        byName[name] = ManagedPdfReport(
+                            fileName = name,
+                            sizeBytes = if (size > 0L) size else (existing?.sizeBytes ?: 0L),
+                            createdAtMillis = if (modMs > 0L) modMs else (existing?.createdAtMillis ?: 0L),
+                            internalFile = existing?.internalFile,
+                            mediaStoreUri = uri,
+                            inDownloads = true
+                        )
+                    }
+                }
+            }
+        } else {
+            runCatching {
+                val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dl.listFiles { f ->
+                    f.isFile && f.extension.equals("pdf", ignoreCase = true) &&
+                        (f.name.startsWith("ScanMate_Report_") || f.name.startsWith("OMR_Report_"))
+                }?.forEach { f ->
+                    val existing = byName[f.name]
+                    byName[f.name] = ManagedPdfReport(
+                        fileName = f.name,
+                        sizeBytes = f.length(),
+                        createdAtMillis = f.lastModified(),
+                        internalFile = existing?.internalFile ?: f,
+                        mediaStoreUri = null,
+                        inDownloads = true
+                    )
+                }
+            }
+        }
+
+        // 3. Legacy cache/exports/ PDFs from pre-v2.0.5 sessions
+        val cacheDir = File(context.cacheDir, "exports")
+        if (cacheDir.exists()) {
+            cacheDir.listFiles { f -> f.isFile && f.extension.equals("pdf", ignoreCase = true) }
+                ?.forEach { f ->
+                    val existing = byName[f.name]
+                    if (existing == null) {
+                        byName[f.name] = ManagedPdfReport(
+                            fileName = f.name,
+                            sizeBytes = f.length(),
+                            createdAtMillis = f.lastModified(),
+                            internalFile = f,
+                            mediaStoreUri = null,
+                            inDownloads = false
+                        )
+                    } else if (existing.internalFile == null) {
+                        byName[f.name] = existing.copy(internalFile = f)
+                    }
+                }
+        }
+
+        return byName.values.sortedByDescending { it.createdAtMillis }
+    }
+
+    fun deleteReport(context: Context, report: ManagedPdfReport): Boolean {
+        var deletedAny = false
+        report.mediaStoreUri?.let { uri ->
+            runCatching {
+                if (context.contentResolver.delete(uri, null, null) > 0) deletedAny = true
+            }
+        }
+        report.internalFile?.let { file ->
+            runCatching {
+                if (file.exists() && file.delete()) deletedAny = true
+            }
+        }
+        // Clean matching filename from internal reports/, cache/exports/, and legacy Downloads
+        runCatching {
+            val f1 = File(File(context.filesDir, "reports"), report.fileName)
+            if (f1.exists() && f1.delete()) deletedAny = true
+        }
+        runCatching {
+            val f2 = File(File(context.cacheDir, "exports"), report.fileName)
+            if (f2.exists() && f2.delete()) deletedAny = true
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            runCatching {
+                val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val f3 = File(dl, report.fileName)
+                if (f3.exists() && f3.delete()) deletedAny = true
+            }
+        }
+        return deletedAny
+    }
+}
 
 /**
  * Generates a crisp multi-page A4 PDF evaluation report using native Android PdfDocument.
@@ -49,13 +204,21 @@ object PdfReportGenerator {
         bookletCode: String,
         alignmentMode: String,
         scannedAt: Long,
-        saveToDownloads: Boolean
+        saveToDownloads: Boolean,
+        scanName: String = ""
     ): PdfReportResult {
         val pdf = PdfDocument()
-        val dateFmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US)
+        val dateFmt = SimpleDateFormat("dd MMM yyyy", Locale.US)
+        val dateTimeFmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US)
         val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(scannedAt))
-        val safeRoll = rollNumber.filter { it.isLetterOrDigit() }.ifEmpty { "sheet" }
-        val fileName = "ScanMate_Report_${grading.examMode.id}_${safeRoll}_$fileStamp.pdf"
+        val safeName = scanName.trim()
+            .ifEmpty { rollNumber }
+            .replace(Regex("[^A-Za-z0-9_-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .take(28)
+            .ifEmpty { "sheet" }
+        val fileName = "ScanMate_Report_${grading.examMode.id}_${safeName}_$fileStamp.pdf"
 
         val teal = Color.rgb(15, 76, 92)
         val green = Color.rgb(21, 128, 61)
@@ -98,7 +261,8 @@ object PdfReportGenerator {
         // Header banner
         bgPaint.color = teal
         c1.drawRoundRect(RectF(MARGIN, MARGIN, PAGE_W - MARGIN, MARGIN + 68f), 10f, 10f, bgPaint)
-        c1.drawText("ScanMate — OMR Evaluation Report", MARGIN + 16f, MARGIN + 28f, titlePaint)
+        val headerTitle = if (scanName.isNotBlank()) "ScanMate — ${scanName.trim()}" else "ScanMate — OMR Evaluation Report"
+        c1.drawText(headerTitle.take(48), MARGIN + 16f, MARGIN + 28f, titlePaint)
         c1.drawText(
             "${grading.examMode.displayName}  ·  ${grading.paperType.label}  ·  ${grading.answerKeyName}  ·  ${dateFmt.format(Date(scannedAt))}",
             MARGIN + 16f,
@@ -287,7 +451,7 @@ object PdfReportGenerator {
 
         // Footer
         c2.drawText(
-            "Generated by ScanMate v2.0.4  ·  ${dateFmt.format(Date())}",
+            "Generated by ScanMate v2.0.5  ·  ${dateTimeFmt.format(Date())}",
             MARGIN,
             PAGE_H - 18f,
             labelPaint.apply { textSize = 8f }
@@ -295,9 +459,9 @@ object PdfReportGenerator {
 
         pdf.finishPage(p2)
 
-        // Always save a shareable copy in cache/exports/
-        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val shareFile = File(exportDir, fileName)
+        // Always save a permanent copy in files/reports/ so the PDF Reports Manager can always view & share it
+        val reportsDir = File(context.filesDir, "reports").apply { mkdirs() }
+        val shareFile = File(reportsDir, fileName)
         FileOutputStream(shareFile).use { out -> pdf.writeTo(out) }
 
         var savedLabel = shareFile.name

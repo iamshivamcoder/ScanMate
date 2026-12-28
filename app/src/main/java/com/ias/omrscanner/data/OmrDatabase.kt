@@ -38,6 +38,7 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 answer_key_id INTEGER NOT NULL,
                 answer_key_name TEXT NOT NULL,
+                scan_name TEXT NOT NULL DEFAULT '',
                 exam_mode TEXT NOT NULL DEFAULT 'CUSTOM_160',
                 paper_type TEXT NOT NULL DEFAULT 'MOCK',
                 alignment_mode TEXT NOT NULL DEFAULT 'AUTO',
@@ -87,6 +88,9 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             runCatching { db.execSQL("UPDATE answer_keys SET correct_marks = 1.0, wrong_marks = -0.3333333333333333, blank_marks = 0.0 WHERE exam_mode = 'BPSC_PRE'") }
             // Ensure upgraded v1/v2 installs have a sample key for every official mode
             ensureSampleKeysExist(db)
+        }
+        if (oldVersion < 5) {
+            runCatching { db.execSQL("ALTER TABLE scan_records ADD COLUMN scan_name TEXT NOT NULL DEFAULT ''") }
         }
     }
 
@@ -214,15 +218,18 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             val modeCol = c.getColumnIndex("exam_mode")
             val paperCol = c.getColumnIndex("paper_type")
             val alignCol = c.getColumnIndex("alignment_mode")
+            val nameCol = c.getColumnIndex("scan_name")
             while (c.moveToNext()) {
                 val mode = ExamMode.fromId(if (modeCol >= 0) c.getString(modeCol) else null)
                 val paperType = PaperType.fromId(if (paperCol >= 0) c.getString(paperCol) else null)
                 val alignStr = if (alignCol >= 0) c.getString(alignCol) else "AUTO"
+                val scanNameStr = if (nameCol >= 0) c.getString(nameCol) else ""
                 list.add(
                     ScanRecord(
                         id = c.getLong(c.getColumnIndexOrThrow("id")),
                         answerKeyId = c.getLong(c.getColumnIndexOrThrow("answer_key_id")),
                         answerKeyName = c.getString(c.getColumnIndexOrThrow("answer_key_name")),
+                        scanName = scanNameStr ?: "",
                         examMode = mode,
                         paperType = paperType,
                         alignmentMode = alignStr ?: "AUTO",
@@ -253,6 +260,7 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         val values = ContentValues().apply {
             put("answer_key_id", record.answerKeyId)
             put("answer_key_name", record.answerKeyName)
+            put("scan_name", record.scanName.trim())
             put("exam_mode", record.examMode.id)
             put("paper_type", record.paperType.id)
             put("alignment_mode", record.alignmentMode)
@@ -276,6 +284,14 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         return writableDatabase.insert("scan_records", null, values)
     }
 
+    fun updateScanNameAndDate(id: Long, scanName: String, scannedAt: Long) {
+        val values = ContentValues().apply {
+            put("scan_name", scanName.trim())
+            put("scanned_at", scannedAt)
+        }
+        writableDatabase.update("scan_records", values, "id = ?", arrayOf(id.toString()))
+    }
+
     fun deleteScan(record: ScanRecord) {
         writableDatabase.delete("scan_records", "id = ?", arrayOf(record.id.toString()))
         runCatching { if (record.warpedImagePath.isNotBlank()) File(record.warpedImagePath).delete() }
@@ -284,7 +300,7 @@ class OmrDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     companion object {
         private const val DB_NAME = "omr_scanner.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         private fun encodeKeyAnswers(answers: List<String>): String {
             val arr = JSONArray()

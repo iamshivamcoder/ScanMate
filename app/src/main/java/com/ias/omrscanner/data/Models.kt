@@ -61,6 +61,7 @@ data class ScanRecord(
     val id: Long = 0L,
     val answerKeyId: Long,
     val answerKeyName: String,
+    val scanName: String = "",
     val examMode: ExamMode = ExamMode.CUSTOM_160,
     val paperType: PaperType = PaperType.MOCK,
     val alignmentMode: String = "AUTO",
@@ -80,4 +81,9 @@ data class ScanRecord(
     val annotatedImagePath: String,
     val isPinkSheet: Boolean,
     val scannedAt: Long = System.currentTimeMillis()
-)
+) {
+    val displayTitle: String
+        get() = scanName.trim().ifEmpty {
+            if (rollNumber.isNotBlank()) "Roll $rollNumber" else examMode.shortName
+        }
+}

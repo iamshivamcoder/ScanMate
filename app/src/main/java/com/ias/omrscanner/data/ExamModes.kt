@@ -177,9 +177,23 @@ data class ChangelogRelease(
 )
 
 object AppChangelog {
-    const val VERSION_POLICY = "Versioning: 2.0.1 → 2.0.2 → 2.0.3 → 2.0.4 → … → 2.0.9 → 2.1.0"
+    const val VERSION_POLICY = "Versioning: 2.0.1 → 2.0.2 → 2.0.3 → 2.0.4 → 2.0.5 → … → 2.0.9 → 2.1.0"
 
     val RELEASES = listOf(
+        ChangelogRelease(
+            version = "v2.0.5",
+            date = "December 2026",
+            title = "PDF Manager, Manual 4-Corner Fallback, Test Date, Copy Q# & Key Layout Fix",
+            highlights = listOf(
+                "FIXED Answer Key card layout so long key names are fully readable instead of getting squeezed behind badges and icons.",
+                "ADDED Copy Q# button in Question Breakdown whenever a filter chip (All, Correct, Wrong, Blank, Multi) is selected.",
+                "FIXED border-detection failures: sheets without 4 detectable borders now load straight into Preview with interactive 4-corner drag placement plus manual grid scale and offset controls.",
+                "MOVED Exam Mode selection off the Home screen so you pick it right after capturing or importing a sheet in Preview.",
+                "ADDED Test Date picker (and optional Test Name) on Pre-Grade Preview, preserved through evaluation, history, CSV, and PDF reports.",
+                "MADE scan Name and Date editable directly from the History screen (SQLite non-destructive DB v5 migration).",
+                "ADDED PDF Reports Manager (accessible from Home, History, and Settings) to view with built-in PDF viewer, open externally, share, and delete downloaded reports."
+            )
+        ),
         ChangelogRelease(
             version = "v2.0.4",
             date = "December 2026",

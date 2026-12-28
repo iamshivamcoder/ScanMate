@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
@@ -45,15 +46,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,13 +70,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ias.omrscanner.data.ExamMode
-import com.ias.omrscanner.data.PaperType
-import com.ias.omrscanner.data.ThemeMode
 import com.ias.omrscanner.ui.OmrViewModel
-import com.ias.omrscanner.ui.theme.BrandAccent
 import com.ias.omrscanner.ui.theme.BrandTeal
 import com.ias.omrscanner.ui.theme.OutcomeCorrect
 import kotlinx.coroutines.delay
@@ -93,17 +87,21 @@ fun HomeScreen(
     viewModel: OmrViewModel,
     onStartScan: () -> Unit,
     onOpenKeys: () -> Unit,
+    onOpenPdfReports: () -> Unit,
     onOpenAnalytics: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenResult: () -> Unit,
     onOpenSavedScan: () -> Unit
 ) {
-    val activeMode by viewModel.activeExamMode.collectAsState()
-    val activePaperType by viewModel.activePaperType.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val scans by viewModel.scans.collectAsState()
     val keys by viewModel.answerKeys.collectAsState()
+    val pdfReports by viewModel.pdfReports.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshPdfReports()
+    }
 
     var showTimerDialog by remember { mutableStateOf(false) }
 
@@ -115,7 +113,7 @@ fun HomeScreen(
         }
     }
 
-    val dateFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.US) }
     val avgAcc = if (scans.isNotEmpty()) scans.map { it.accuracyPercent }.average() else 0.0
     val bestPct = if (scans.isNotEmpty()) scans.maxOf { if (it.maxMarks > 0) (it.totalMarks / it.maxMarks) * 100.0 else 0.0 } else 0.0
     val avgPct = if (scans.isNotEmpty()) scans.map { if (it.maxMarks > 0) (it.totalMarks / it.maxMarks) * 100.0 else 0.0 }.average() else 0.0
@@ -127,7 +125,7 @@ fun HomeScreen(
                     Column {
                         Text("ScanMate", style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            text = if (settings.autoAlignEnabled) "Auto-Align Active · v2.0.4" else "Template Mode · v2.0.4",
+                            text = if (settings.autoAlignEnabled) "Auto-Align Active · v2.0.5" else "Template Mode · v2.0.5",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -191,7 +189,7 @@ fun HomeScreen(
                                     )
                                     Spacer(Modifier.width(5.dp))
                                     Text(
-                                        text = "${activeMode.shortName} · ${activePaperType.shortLabel}",
+                                        text = "OpenCV Auto-Align",
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold
@@ -208,18 +206,10 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = activeMode.description,
-                            color = Color.White.copy(alpha = 0.85f),
+                            text = "Capture or import an OMR sheet — choose exam mode, test date, and answer key on preview.",
+                            color = Color.White.copy(alpha = 0.88f),
                             style = MaterialTheme.typography.labelMedium
                         )
-                        if (activeMode.officialNote.isNotBlank()) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = activeMode.officialNote,
-                                color = Color(0xFFCCFBF1),
-                                fontSize = 11.sp
-                            )
-                        }
                         Spacer(Modifier.height(16.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -256,81 +246,6 @@ fun HomeScreen(
                 }
             }
 
-            // PYQ / Mock Toggle + Exam Mode Strip
-            item {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Exam Mode", style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PaperType.entries.forEach { type ->
-                                FilterChip(
-                                    selected = activePaperType == type,
-                                    onClick = { viewModel.selectPaperType(type) },
-                                    label = { Text(type.shortLabel) }
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ExamMode.entries.forEach { mode ->
-                            val selected = mode == activeMode
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                modifier = Modifier
-                                    .width(156.dp)
-                                    .border(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable { viewModel.selectExamMode(mode) }
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(
-                                        text = mode.shortName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = "${mode.questionCount}Q · Max ${mode.maxMarks.toInt()}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = String.format(
-                                            Locale.US,
-                                            "+%.2f / %.2f · B:%.2f",
-                                            mode.correctMarks,
-                                            mode.wrongMarks,
-                                            mode.defaultBlankMarksFor(activePaperType)
-                                        ),
-                                        fontSize = 10.sp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Performance Summary KPIs
             item {
                 Row(
@@ -346,17 +261,28 @@ fun HomeScreen(
                 }
             }
 
-            // Quick Actions Grid
+            // Quick Actions 2x2 Grid (Keys, PDF Reports, Analytics, History)
             item {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    QuickTile("Keys", "${keys.size} saved", Icons.Rounded.Key, onOpenKeys, Modifier.weight(1f))
-                    QuickTile("Analytics", "PYQ vs Mock", Icons.Rounded.BarChart, onOpenAnalytics, Modifier.weight(1f))
-                    QuickTile("History", "${scans.size} reports", Icons.Rounded.History, onOpenHistory, Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        QuickTile("Answer Keys", "${keys.size} saved", Icons.Rounded.Key, onOpenKeys, Modifier.weight(1f))
+                        QuickTile("PDF Reports", "${pdfReports.size} downloaded", Icons.Rounded.PictureAsPdf, onOpenPdfReports, Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        QuickTile("Analytics", "PYQ vs Mock", Icons.Rounded.BarChart, onOpenAnalytics, Modifier.weight(1f))
+                        QuickTile("History", "${scans.size} saved scans", Icons.Rounded.History, onOpenHistory, Modifier.weight(1f))
+                    }
                 }
             }
 
@@ -401,7 +327,7 @@ fun HomeScreen(
                             Text("No scans yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "Pick an exam mode & PYQ/Mock above, then tap Scan Sheet.",
+                                "Tap Scan Sheet or Import above to load your OMR sheet.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -426,31 +352,34 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = record.displayTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
                                     Text(
-                                        text = if (record.rollNumber.isNotBlank()) "Roll ${record.rollNumber}" else record.examMode.shortName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
+                                        text = "${record.examMode.shortName} · ${record.paperType.shortLabel}",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer
-                                    ) {
-                                        Text(
-                                            text = "${record.examMode.shortName} · ${record.paperType.shortLabel}",
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
                                 }
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = "${record.answerKeyName} · ${dateFmt.format(Date(record.scannedAt))}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
@@ -475,8 +404,8 @@ fun HomeScreen(
 
     if (showTimerDialog) {
         ExamPracticeTimerDialog(
-            examName = activeMode.shortName,
-            initialMinutes = activeMode.durationMinutes,
+            examName = "2h",
+            initialMinutes = 120,
             onDismiss = { showTimerDialog = false }
         )
     }

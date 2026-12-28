@@ -377,9 +377,9 @@ fun ScanScreen(
                         }
                         Text(
                             text = if (sheetDetected) {
-                                "${activeExamMode.shortName} Detected — Tap to Scan"
+                                "Sheet Detected — Tap to Scan"
                             } else {
-                                "Align ${activeExamMode.shortName} sheet · ${if (settings.autoAlignEnabled) "Auto-Align On" else "Template"}"
+                                "Align OMR sheet · ${if (settings.autoAlignEnabled) "Auto-Align On" else "Template"}"
                             },
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,

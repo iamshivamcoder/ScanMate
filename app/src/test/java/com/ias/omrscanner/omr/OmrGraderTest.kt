@@ -138,4 +138,43 @@ class OmrGraderTest {
         assertEquals(false, failSummary.isQualified)
         assertEquals(16.0, failSummary.marksToQualify!!, 0.01)
     }
+
+    @Test
+    fun scanDisplayTitleAndDateConversionWorkCorrectly() {
+        val base = com.ias.omrscanner.data.ScanRecord(
+            answerKeyId = 1L,
+            answerKeyName = "Sample Key",
+            examMode = com.ias.omrscanner.data.ExamMode.UPSC_GS1,
+            rollNumber = "123456",
+            subjectCode = "01",
+            bookletCode = "A",
+            questionCount = 100,
+            correctCount = 50,
+            wrongCount = 10,
+            blankCount = 40,
+            multiMarkedCount = 0,
+            totalMarks = 93.33,
+            maxMarks = 200.0,
+            accuracyPercent = 83.3,
+            detectedAnswersJson = "[]",
+            warpedImagePath = "",
+            annotatedImagePath = "",
+            isPinkSheet = true
+        )
+        assertEquals("Roll 123456", base.displayTitle)
+        assertEquals("Vision Test 7", base.copy(scanName = "  Vision Test 7  ").displayTitle)
+        assertEquals("UPSC GS1", base.copy(scanName = "", rollNumber = "").displayTitle)
+
+        // Check DatePicker UTC conversion preserves exact calendar day & local hour
+        val ref = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 28, 14, 35, 0)
+        }.timeInMillis
+        val utc = com.ias.omrscanner.ui.OmrViewModel.localMillisToUtcPickerMillis(ref)
+        val merged = com.ias.omrscanner.ui.OmrViewModel.mergePickerDateWithTime(utc, ref)
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = merged }
+        assertEquals(2026, cal.get(java.util.Calendar.YEAR))
+        assertEquals(java.util.Calendar.DECEMBER, cal.get(java.util.Calendar.MONTH))
+        assertEquals(28, cal.get(java.util.Calendar.DAY_OF_MONTH))
+        assertEquals(14, cal.get(java.util.Calendar.HOUR_OF_DAY))
+    }
 }

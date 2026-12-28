@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,17 +23,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -39,9 +48,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,38 +60,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ias.omrscanner.data.ExamMode
 import com.ias.omrscanner.data.ScanRecord
 import com.ias.omrscanner.ui.OmrViewModel
-import com.ias.omrscanner.ui.theme.BorderLight
-import com.ias.omrscanner.ui.theme.BrandTeal
 import com.ias.omrscanner.ui.theme.OutcomeBlank
 import com.ias.omrscanner.ui.theme.OutcomeCorrect
 import com.ias.omrscanner.ui.theme.OutcomeMulti
 import com.ias.omrscanner.ui.theme.OutcomeWrong
-import com.ias.omrscanner.ui.theme.SlateMuted
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HistoryScreen(
     viewModel: OmrViewModel,
-    onOpenScan: () -> Unit
+    onOpenScan: () -> Unit,
+    onOpenPdfReports: () -> Unit
 ) {
     val scans by viewModel.scans.collectAsState()
     var query by remember { mutableStateOf("") }
     var modeFilter by remember { mutableStateOf<ExamMode?>(null) }
     var deleteConfirm by remember { mutableStateOf<ScanRecord?>(null) }
+    var editingRecord by remember { mutableStateOf<ScanRecord?>(null) }
 
     val filtered = remember(scans, query, modeFilter) {
         val q = query.trim().lowercase()
         scans.filter { r ->
             val modeOk = modeFilter == null || r.examMode == modeFilter
             val queryOk = q.isEmpty() ||
+                r.scanName.lowercase().contains(q) ||
                 r.rollNumber.lowercase().contains(q) ||
                 r.answerKeyName.lowercase().contains(q) ||
                 r.bookletCode.lowercase().contains(q) ||
@@ -90,13 +102,20 @@ fun HistoryScreen(
         }
     }
 
-    val dateFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.US) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Scan History", style = MaterialTheme.typography.headlineSmall) },
                 actions = {
+                    IconButton(onClick = onOpenPdfReports) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = "Manage downloaded PDFs",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(
                         onClick = { viewModel.exportCsvAndShare(filtered) },
                         enabled = filtered.isNotEmpty()
@@ -122,7 +141,7 @@ fun HistoryScreen(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search roll number, set, exam, or key…") },
+                    placeholder = { Text("Search name, roll, set, exam, or key…") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
@@ -201,67 +220,27 @@ fun HistoryScreen(
                                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
                                 .clickable { viewModel.openSavedScan(record, onOpenScan) }
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = if (record.rollNumber.isNotBlank()) "Roll ${record.rollNumber}" else record.examMode.shortName,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer
-                                        ) {
-                                            Text(
-                                                text = "${record.examMode.shortName} · ${record.paperType.shortLabel}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        if (record.bookletCode.isNotBlank()) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = MaterialTheme.colorScheme.primaryContainer
-                                            ) {
-                                                Text(
-                                                    text = "Set ${record.bookletCode}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(2.dp))
+                                // Row 1: Full-width editable title + score
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        text = "${record.answerKeyName} · ${dateFmt.format(Date(record.scannedAt))}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = record.displayTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 10.dp)
                                     )
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        MiniStat("C", record.correctCount, OutcomeCorrect)
-                                        MiniStat("W", record.wrongCount, OutcomeWrong)
-                                        MiniStat("B", record.blankCount, OutcomeBlank)
-                                        if (record.multiMarkedCount > 0) {
-                                            MiniStat("M", record.multiMarkedCount, OutcomeMulti)
-                                        }
-                                    }
-                                }
-
-                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
                                             text = String.format(Locale.US, "%.2f", record.totalMarks),
@@ -275,19 +254,104 @@ fun HistoryScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    IconButton(onClick = { viewModel.exportRecordPdf(record, shareAfter = false) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PictureAsPdf,
-                                            contentDescription = "Download PDF",
-                                            tint = MaterialTheme.colorScheme.primary
+                                }
+
+                                Spacer(Modifier.height(6.dp))
+
+                                // Row 2: Badges
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = "${record.examMode.shortName} · ${record.paperType.shortLabel}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
-                                    IconButton(onClick = { deleteConfirm = record }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Delete,
-                                            contentDescription = "Delete scan",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    if (record.bookletCode.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = "Set ${record.bookletCode}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "${record.answerKeyName} · ${dateFmt.format(Date(record.scannedAt))}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Spacer(Modifier.height(8.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        MiniStat("C", record.correctCount, OutcomeCorrect)
+                                        MiniStat("W", record.wrongCount, OutcomeWrong)
+                                        MiniStat("B", record.blankCount, OutcomeBlank)
+                                        if (record.multiMarkedCount > 0) {
+                                            MiniStat("M", record.multiMarkedCount, OutcomeMulti)
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { editingRecord = record },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = "Edit name & date",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.exportRecordPdf(record, shareAfter = false) },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PictureAsPdf,
+                                                contentDescription = "Download PDF",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { deleteConfirm = record },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = "Delete scan",
+                                                tint = OutcomeWrong,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -298,11 +362,22 @@ fun HistoryScreen(
         }
     }
 
+    editingRecord?.let { record ->
+        EditScanDialog(
+            record = record,
+            onDismiss = { editingRecord = null },
+            onSave = { newName, newDateMillis ->
+                viewModel.updateScanRecord(record, newName, newDateMillis)
+                editingRecord = null
+            }
+        )
+    }
+
     deleteConfirm?.let { record ->
         AlertDialog(
             onDismissRequest = { deleteConfirm = null },
             title = { Text("Delete saved scan?") },
-            text = { Text("This will also remove its saved overlay image from this device.") },
+            text = { Text("Remove \"${record.displayTitle}\" and its saved overlay image from this device?") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -317,6 +392,78 @@ fun HistoryScreen(
                 TextButton(onClick = { deleteConfirm = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditScanDialog(
+    record: ScanRecord,
+    onDismiss: () -> Unit,
+    onSave: (String, Long) -> Unit
+) {
+    var nameInput by remember(record.id) { mutableStateOf(record.scanName.ifBlank { record.displayTitle }) }
+    var dateMillis by remember(record.id) { mutableLongStateOf(record.scannedAt) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.US) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Scan Details") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("Test / Scan Name") },
+                    placeholder = { Text("e.g. Vision IAS Test 4") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = { showDatePicker = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Test Date: ${dateFmt.format(Date(dateMillis))}")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(nameInput, dateMillis) }) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = OmrViewModel.localMillisToUtcPickerMillis(dateMillis)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { pickedUtc ->
+                            dateMillis = OmrViewModel.mergePickerDateWithTime(pickedUtc, dateMillis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 }
 

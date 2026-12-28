@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
@@ -71,7 +73,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ias.omrscanner.data.ExamMode
@@ -110,6 +115,7 @@ fun ResultScreen(
 ) {
     val session by viewModel.activeResult.collectAsState()
     val answerKeys by viewModel.answerKeys.collectAsState()
+    val clipboard = LocalClipboardManager.current
 
     val current = session
     if (current == null) {
@@ -142,8 +148,12 @@ fun ResultScreen(
                 title = {
                     Column {
                         Text(
-                            text = if (current.savedRecordId != null) "Saved Scan Result" else "Scan Result",
-                            style = MaterialTheme.typography.titleMedium
+                            text = current.scanName.ifBlank {
+                                if (current.savedRecordId != null) "Saved Scan Result" else "Scan Result"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${g.examMode.shortName} · ${if (current.alignmentMode == "AUTO") "Auto-Aligned" else "Template"} · ${if (current.isPinkSheet) "Pink" else "B&W"}",
@@ -289,7 +299,7 @@ fun ResultScreen(
                         }
 
                         // Answer key live switcher
-                        Box {
+                        Box(modifier = Modifier.padding(start = 8.dp)) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color.White.copy(alpha = 0.16f),
@@ -304,7 +314,9 @@ fun ResultScreen(
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 145.dp)
                                     )
                                     Icon(
                                         Icons.Rounded.ArrowDropDown,
@@ -505,6 +517,52 @@ fun ResultScreen(
                         ResultFilter.WRONG -> qr.outcome == QuestionOutcome.WRONG
                         ResultFilter.BLANK -> qr.outcome == QuestionOutcome.BLANK
                         ResultFilter.MULTI -> qr.outcome == QuestionOutcome.MULTI_MARKED
+                    }
+                }
+
+                // Copy filtered question numbers bar
+                if (filtered.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${filter.label}: ${filtered.size} question${if (filtered.size == 1) "" else "s"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.clickable {
+                                val numbers = filtered.joinToString(", ") { it.questionNumber.toString() }
+                                clipboard.setText(AnnotatedString(numbers))
+                                val preview = if (numbers.length > 36) numbers.take(36) + "…" else numbers
+                                viewModel.showMessage("Copied ${filtered.size} ${filter.label} Q#: $preview")
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy question numbers",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "Copy ${filter.label} Q#",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 }
 

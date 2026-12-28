@@ -78,12 +78,12 @@ object CsvExporter {
     fun exportScansToCsv(context: Context, scans: List<ScanRecord>): File {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val file = File(dir, "omr_results_$stamp.csv")
+        val file = File(dir, "scanmate_results_$stamp.csv")
         val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
         val sb = StringBuilder()
         // Header row
-        sb.append("Scan ID,Timestamp,Exam Mode,Paper Type,Alignment,Roll Number,Subject Code,Booklet Code,Answer Key,")
+        sb.append("Scan ID,Test Name,Date,Exam Mode,Paper Type,Alignment,Roll Number,Subject Code,Booklet Code,Answer Key,")
         sb.append("Questions,Attempted,Correct,Wrong,Blank,Multi-Marked,Score,Max Marks,Accuracy %")
         for (q in 1..OmrTemplate.QUESTION_COUNT) {
             sb.append(",Q").append(q)
@@ -93,6 +93,7 @@ object CsvExporter {
         for (r in scans) {
             val attempted = r.correctCount + r.wrongCount + r.multiMarkedCount
             sb.append(r.id).append(',')
+            sb.append(csvEscape(r.displayTitle)).append(',')
             sb.append(csvEscape(dateFmt.format(Date(r.scannedAt)))).append(',')
             sb.append(csvEscape(r.examMode.shortName)).append(',')
             sb.append(csvEscape(r.paperType.shortLabel)).append(',')

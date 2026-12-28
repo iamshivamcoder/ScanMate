@@ -38,7 +38,9 @@ data class OmrScanOutput(
     val dividerHits: Int,
     val autoBlocksFound: Int,
     val physicalRowsPerBlock: Int,
-    val quadCornersOnSource: List<Point>
+    val quadCornersOnSource: List<Point>,
+    val borderDetected: Boolean = true,
+    val quadCornersNorm: List<Pair<Float, Float>> = listOf(0f to 0f, 1f to 0f, 1f to 1f, 0f to 1f)
 )
 
 sealed class OmrScanResult {
@@ -51,6 +53,8 @@ sealed class OmrScanResult {
  *
  * 1. Detects either the answer grid rectangle OR the full sheet outer border
  *    (handles sheets where header & answer grid share one box, like © UPSC ENDGAME).
+ *    If 4 borders cannot be auto-detected, falls back gracefully to the full image so
+ *    the sheet ALWAYS loads into Preview for auto-grid fitting or manual 4-corner drag.
  * 2. On Auto-Align mode, uses vertical dividers + HoughCircles + non-overlapping
  *    4-column block selection + smoothed row-projection fitting to snap directly
  *    onto the ACTUAL printed bubbles on the sheet (supports 80/100/150/160Q layouts).
@@ -107,187 +111,271 @@ object OmrEngine {
             Imgproc.cvtColor(rgba, bgr, Imgproc.COLOR_RGBA2BGR)
 
             val quadMatch = findSheetQuad(bgr, fastMode = false)
-                ?: return OmrScanResult.Failure(
-                    "Could not detect the OMR sheet border. Keep all 4 corners of the sheet or answer grid inside the frame on a flat, well-lit surface."
+            val borderDetected = quadMatch != null
+            val srcCorners = if (quadMatch != null) {
+                quadMatch.corners
+            } else {
+                // Graceful fallback: load the full image so the user can adjust corners or grid manually!
+                val maxX = (bgr.cols() - 1).coerceAtLeast(1).toDouble()
+                val maxY = (bgr.rows() - 1).coerceAtLeast(1).toDouble()
+                arrayOf(
+                    Point(0.0, 0.0),
+                    Point(maxX, 0.0),
+                    Point(maxX, maxY),
+                    Point(0.0, maxY)
                 )
-
-            val srcCorners = quadMatch.corners
-            val wAvg = (dist(srcCorners[0], srcCorners[1]) + dist(srcCorners[3], srcCorners[2])) / 2.0
-            val hAvg = (dist(srcCorners[0], srcCorners[3]) + dist(srcCorners[1], srcCorners[2])) / 2.0
-            // Preserve the true warped aspect ratio so whole-page sheets are NOT squished!
-            val ww = OmrTemplate.WARP_WIDTH
-            val wh = (ww * (hAvg / max(1.0, wAvg))).roundToInt()
-                .coerceIn((ww * 0.85).toInt(), (ww * 1.75).toInt())
-
-            val srcMat = MatOfPoint2f(*srcCorners)
-            val dstMat = MatOfPoint2f(
-                Point(0.0, 0.0),
-                Point((ww - 1).toDouble(), 0.0),
-                Point((ww - 1).toDouble(), (wh - 1).toDouble()),
-                Point(0.0, (wh - 1).toDouble())
-            )
-            val homography = Imgproc.getPerspectiveTransform(srcMat, dstMat)
-            var warped = Mat()
-            try {
-                Imgproc.warpPerspective(bgr, warped, homography, Size(ww.toDouble(), wh.toDouble()))
-
-                val rotated180 = isUpsideDown(warped)
-                if (rotated180) {
-                    val flipped = Mat()
-                    Core.rotate(warped, flipped, Core.ROTATE_180)
-                    warped.release()
-                    warped = flipped
-                }
-
-                val channels = ArrayList<Mat>(3)
-                Core.split(warped, channels)
-                val green = channels[1]
-                val red = channels[2]
-
-                val isPink = when (settings.sheetColorMode) {
-                    SheetColorMode.AUTO -> detectPinkSheet(red, green)
-                    SheetColorMode.PINK -> true
-                    SheetColorMode.BW -> false
-                }
-
-                val alignChannel = Mat()
-                val darkMap = Mat()
-                val gray = Mat()
-                try {
-                    Imgproc.cvtColor(warped, gray, Imgproc.COLOR_BGR2GRAY)
-                    // Use Green channel for finding printed pink rings; Red channel for scoring fills!
-                    if (isPink) {
-                        green.copyTo(alignChannel)
-                        normalizeIlluminationToDarkness(red, darkMap)
-                    } else {
-                        gray.copyTo(alignChannel)
-                        normalizeIlluminationToDarkness(gray, darkMap)
-                    }
-
-                    // --- AUTO-ALIGNMENT vs TEMPLATE FALLBACK ---
-                    val autoAligned = if (settings.autoAlignEnabled) {
-                        autoAlignBubbleGrid(
-                            alignGray = alignChannel,
-                            expectedQuestionCount = expectedQuestionCount.coerceIn(10, OmrTemplate.QUESTION_COUNT),
-                            optionsPerQuestion = OmrTemplate.OPTIONS_PER_QUESTION
-                        )
-                    } else {
-                        null
-                    }
-
-                    val usedAutoAlign = autoAligned != null && autoAligned.blocksFound > 0
-                    val alignmentMode = if (usedAutoAlign) "AUTO" else "TEMPLATE"
-
-                    val bubbleCoords: List<List<BubbleCoord>> = if (usedAutoAlign) {
-                        autoAligned!!.coords
-                    } else {
-                        buildTemplateCoords()
-                    }
-
-                    val rScale = if (isPink) 0.72f else 0.65f
-                    val activeQ = expectedQuestionCount.coerceIn(1, OmrTemplate.QUESTION_COUNT)
-                    val scoreList = ArrayList<Double>(activeQ * OmrTemplate.OPTIONS_PER_QUESTION)
-                    val allScores = Array(OmrTemplate.QUESTION_COUNT) { DoubleArray(OmrTemplate.OPTIONS_PER_QUESTION) }
-
-                    for (q in 0 until OmrTemplate.QUESTION_COUNT) {
-                        val rowCoords = bubbleCoords.getOrNull(q) ?: emptyList()
-                        for (opt in 0 until OmrTemplate.OPTIONS_PER_QUESTION) {
-                            val coord = rowCoords.getOrNull(opt) ?: continue
-                            val sc = scoreSingleBubble(darkMap, coord.u, coord.v, coord.rU, rScale)
-                            allScores[q][opt] = sc
-                            if (q < activeQ) scoreList.add(sc)
-                        }
-                    }
-
-                    // Adaptive bimodal threshold adjusted by user sensitivity setting
-                    val sorted = scoreList.toDoubleArray().apply { sort() }
-                    val p50 = percentile(sorted, 0.50)
-                    val p92 = percentile(sorted, 0.92)
-                    val sens = settings.sensitivity
-                    val baseFloor = (if (isPink) 28.0 else 32.0) + sens.floorOffset
-                    val spread = p92 - p50
-                    val threshold = if (spread > 18.0) {
-                        p50 + max(baseFloor, sens.spreadFactor * spread)
-                    } else {
-                        p50 + max(baseFloor + 10.0, 38.0)
-                    }
-
-                    val detectedAnswers = ArrayList<List<Int>>(OmrTemplate.QUESTION_COUNT)
-                    for (q in 0 until OmrTemplate.QUESTION_COUNT) {
-                        val picks = mutableListOf<Int>()
-                        for (opt in 0 until OmrTemplate.OPTIONS_PER_QUESTION) {
-                            if (allScores[q][opt] >= threshold) {
-                                picks.add(opt)
-                            }
-                        }
-                        detectedAnswers.add(picks)
-                    }
-
-                    // Booklet code: use auto-detected left-sidebar row if available, else template
-                    val bookletCoords = autoAligned?.bookletCoords ?: OmrTemplate.SIDEBAR_BOOKLET_CODE
-                    val sidebarHits = mutableListOf<String>()
-                    for ((label, coord) in bookletCoords) {
-                        val sc = scoreSingleBubble(darkMap, coord.u, coord.v, coord.rU, rScale)
-                        if (sc >= threshold) sidebarHits.add(label)
-                    }
-                    val bookletCode = if (sidebarHits.size == 1) sidebarHits[0] else ""
-
-                    // Read top-box Roll Number & Subject Code when using standard bottom-grid template warp
-                    var rollNumber = ""
-                    var subjectCode = ""
-                    val topVisible = !rotated180 &&
-                        !usedAutoAlign &&
-                        isTopBoxInsideImage(homography, ww, wh, bgr.cols(), bgr.rows())
-                    if (topVisible) {
-                        val topFields = readTopBoxFields(bgr, homography, ww, wh, isPink, rScale, threshold)
-                        rollNumber = topFields.first
-                        subjectCode = topFields.second
-                    }
-
-                    val outRgba = Mat()
-                    val warpedBitmap = Bitmap.createBitmap(ww, wh, Bitmap.Config.ARGB_8888)
-                    try {
-                        Imgproc.cvtColor(warped, outRgba, Imgproc.COLOR_BGR2RGBA)
-                        Utils.matToBitmap(outRgba, warpedBitmap)
-                    } finally {
-                        outRgba.release()
-                    }
-
-                    return OmrScanResult.Success(
-                        OmrScanOutput(
-                            warpedBitmap = warpedBitmap,
-                            detectedAnswers = detectedAnswers,
-                            bubbleCoords = bubbleCoords,
-                            detectedBookletCode = bookletCode,
-                            detectedRollNumber = rollNumber,
-                            detectedSubjectCode = subjectCode,
-                            topBoxVisible = topVisible,
-                            isPinkSheet = isPink,
-                            alignmentMode = alignmentMode,
-                            confidenceThreshold = threshold,
-                            dividerHits = quadMatch.dividerHits,
-                            autoBlocksFound = autoAligned?.blocksFound ?: 0,
-                            physicalRowsPerBlock = autoAligned?.rowsPerBlock ?: 40,
-                            quadCornersOnSource = srcCorners.toList()
-                        )
-                    )
-                } finally {
-                    channels.forEach { it.release() }
-                    alignChannel.release()
-                    darkMap.release()
-                    gray.release()
-                }
-            } finally {
-                srcMat.release()
-                dstMat.release()
-                homography.release()
-                warped.release()
             }
+            return warpAndScore(
+                bgr = bgr,
+                srcCorners = srcCorners,
+                borderDetected = borderDetected,
+                dividerHits = quadMatch?.dividerHits ?: 0,
+                settings = settings,
+                expectedQuestionCount = expectedQuestionCount,
+                allowAutoFlip = borderDetected
+            )
         } catch (e: Exception) {
             return OmrScanResult.Failure("Scan failed: ${e.message ?: "unexpected image error"}")
         } finally {
             rgba.release()
             bgr.release()
+        }
+    }
+
+    /**
+     * Re-warps the original source image using 4 user-placed normalized corners
+     * (order: TL, TR, BR, BL in 0..1) and re-runs auto-alignment & bubble detection.
+     */
+    fun scanWithManualCorners(
+        sourceBitmap: Bitmap,
+        cornersNorm: List<Pair<Float, Float>>,
+        settings: AppSettings = AppSettings(),
+        expectedQuestionCount: Int = OmrTemplate.QUESTION_COUNT
+    ): OmrScanResult {
+        if (!ensureOpenCvLoaded()) {
+            return OmrScanResult.Failure("OpenCV native library failed to initialize.")
+        }
+        if (cornersNorm.size != 4) {
+            return OmrScanResult.Failure("Please place exactly 4 corner points.")
+        }
+        val rgba = Mat()
+        val bgr = Mat()
+        try {
+            Utils.bitmapToMat(sourceBitmap, rgba)
+            Imgproc.cvtColor(rgba, bgr, Imgproc.COLOR_RGBA2BGR)
+            val w = (bgr.cols() - 1).coerceAtLeast(1).toDouble()
+            val h = (bgr.rows() - 1).coerceAtLeast(1).toDouble()
+            val rawPts = Array(4) { i ->
+                Point(
+                    cornersNorm[i].first.coerceIn(0f, 1f) * w,
+                    cornersNorm[i].second.coerceIn(0f, 1f) * h
+                )
+            }
+            val ordered = orderCorners(rawPts)
+            return warpAndScore(
+                bgr = bgr,
+                srcCorners = ordered,
+                borderDetected = true,
+                dividerHits = 0,
+                settings = settings,
+                expectedQuestionCount = expectedQuestionCount,
+                allowAutoFlip = false
+            )
+        } catch (e: Exception) {
+            return OmrScanResult.Failure("Manual warp failed: ${e.message ?: "unexpected image error"}")
+        } finally {
+            rgba.release()
+            bgr.release()
+        }
+    }
+
+    private fun warpAndScore(
+        bgr: Mat,
+        srcCorners: Array<Point>,
+        borderDetected: Boolean,
+        dividerHits: Int,
+        settings: AppSettings,
+        expectedQuestionCount: Int,
+        allowAutoFlip: Boolean
+    ): OmrScanResult {
+        val imgW = bgr.cols().coerceAtLeast(1).toFloat()
+        val imgH = bgr.rows().coerceAtLeast(1).toFloat()
+        val normCorners = srcCorners.map { p ->
+            (p.x.toFloat() / imgW).coerceIn(0f, 1f) to (p.y.toFloat() / imgH).coerceIn(0f, 1f)
+        }
+
+        val wAvg = (dist(srcCorners[0], srcCorners[1]) + dist(srcCorners[3], srcCorners[2])) / 2.0
+        val hAvg = (dist(srcCorners[0], srcCorners[3]) + dist(srcCorners[1], srcCorners[2])) / 2.0
+        // Preserve the true warped aspect ratio so whole-page or full-image fallbacks are NOT squished!
+        val ww = OmrTemplate.WARP_WIDTH
+        val wh = (ww * (hAvg / max(1.0, wAvg))).roundToInt()
+            .coerceIn((ww * 0.6).toInt(), (ww * 2.0).toInt())
+
+        val srcMat = MatOfPoint2f(*srcCorners)
+        val dstMat = MatOfPoint2f(
+            Point(0.0, 0.0),
+            Point((ww - 1).toDouble(), 0.0),
+            Point((ww - 1).toDouble(), (wh - 1).toDouble()),
+            Point(0.0, (wh - 1).toDouble())
+        )
+        val homography = Imgproc.getPerspectiveTransform(srcMat, dstMat)
+        var warped = Mat()
+        try {
+            Imgproc.warpPerspective(bgr, warped, homography, Size(ww.toDouble(), wh.toDouble()))
+
+            val rotated180 = allowAutoFlip && isUpsideDown(warped)
+            if (rotated180) {
+                val flipped = Mat()
+                Core.rotate(warped, flipped, Core.ROTATE_180)
+                warped.release()
+                warped = flipped
+            }
+
+            val channels = ArrayList<Mat>(3)
+            Core.split(warped, channels)
+            val green = channels[1]
+            val red = channels[2]
+
+            val isPink = when (settings.sheetColorMode) {
+                SheetColorMode.AUTO -> detectPinkSheet(red, green)
+                SheetColorMode.PINK -> true
+                SheetColorMode.BW -> false
+            }
+
+            val alignChannel = Mat()
+            val darkMap = Mat()
+            val gray = Mat()
+            try {
+                Imgproc.cvtColor(warped, gray, Imgproc.COLOR_BGR2GRAY)
+                // Use Green channel for finding printed pink rings; Red channel for scoring fills!
+                if (isPink) {
+                    green.copyTo(alignChannel)
+                    normalizeIlluminationToDarkness(red, darkMap)
+                } else {
+                    gray.copyTo(alignChannel)
+                    normalizeIlluminationToDarkness(gray, darkMap)
+                }
+
+                // --- AUTO-ALIGNMENT vs TEMPLATE FALLBACK ---
+                val autoAligned = if (settings.autoAlignEnabled) {
+                    autoAlignBubbleGrid(
+                        alignGray = alignChannel,
+                        expectedQuestionCount = expectedQuestionCount.coerceIn(10, OmrTemplate.QUESTION_COUNT),
+                        optionsPerQuestion = OmrTemplate.OPTIONS_PER_QUESTION
+                    )
+                } else {
+                    null
+                }
+
+                val usedAutoAlign = autoAligned != null && autoAligned.blocksFound > 0
+                val alignmentMode = if (usedAutoAlign) "AUTO" else "TEMPLATE"
+
+                val bubbleCoords: List<List<BubbleCoord>> = if (usedAutoAlign) {
+                    autoAligned!!.coords
+                } else {
+                    buildTemplateCoords()
+                }
+
+                val rScale = if (isPink) 0.72f else 0.65f
+                val activeQ = expectedQuestionCount.coerceIn(1, OmrTemplate.QUESTION_COUNT)
+                val scoreList = ArrayList<Double>(activeQ * OmrTemplate.OPTIONS_PER_QUESTION)
+                val allScores = Array(OmrTemplate.QUESTION_COUNT) { DoubleArray(OmrTemplate.OPTIONS_PER_QUESTION) }
+
+                for (q in 0 until OmrTemplate.QUESTION_COUNT) {
+                    val rowCoords = bubbleCoords.getOrNull(q) ?: emptyList()
+                    for (opt in 0 until OmrTemplate.OPTIONS_PER_QUESTION) {
+                        val coord = rowCoords.getOrNull(opt) ?: continue
+                        val sc = scoreSingleBubble(darkMap, coord.u, coord.v, coord.rU, rScale)
+                        allScores[q][opt] = sc
+                        if (q < activeQ) scoreList.add(sc)
+                    }
+                }
+
+                // Adaptive bimodal threshold adjusted by user sensitivity setting
+                val sorted = scoreList.toDoubleArray().apply { sort() }
+                val p50 = percentile(sorted, 0.50)
+                val p92 = percentile(sorted, 0.92)
+                val sens = settings.sensitivity
+                val baseFloor = (if (isPink) 28.0 else 32.0) + sens.floorOffset
+                val spread = p92 - p50
+                val threshold = if (spread > 18.0) {
+                    p50 + max(baseFloor, sens.spreadFactor * spread)
+                } else {
+                    p50 + max(baseFloor + 10.0, 38.0)
+                }
+
+                val detectedAnswers = ArrayList<List<Int>>(OmrTemplate.QUESTION_COUNT)
+                for (q in 0 until OmrTemplate.QUESTION_COUNT) {
+                    val picks = mutableListOf<Int>()
+                    for (opt in 0 until OmrTemplate.OPTIONS_PER_QUESTION) {
+                        if (allScores[q][opt] >= threshold) {
+                            picks.add(opt)
+                        }
+                    }
+                    detectedAnswers.add(picks)
+                }
+
+                // Booklet code: use auto-detected left-sidebar row if available, else template
+                val bookletCoords = autoAligned?.bookletCoords ?: OmrTemplate.SIDEBAR_BOOKLET_CODE
+                val sidebarHits = mutableListOf<String>()
+                for ((label, coord) in bookletCoords) {
+                    val sc = scoreSingleBubble(darkMap, coord.u, coord.v, coord.rU, rScale)
+                    if (sc >= threshold) sidebarHits.add(label)
+                }
+                val bookletCode = if (sidebarHits.size == 1) sidebarHits[0] else ""
+
+                // Read top-box Roll Number & Subject Code when using standard bottom-grid template warp
+                var rollNumber = ""
+                var subjectCode = ""
+                val topVisible = borderDetected && !rotated180 &&
+                    !usedAutoAlign &&
+                    isTopBoxInsideImage(homography, ww, wh, bgr.cols(), bgr.rows())
+                if (topVisible) {
+                    val topFields = readTopBoxFields(bgr, homography, ww, wh, isPink, rScale, threshold)
+                    rollNumber = topFields.first
+                    subjectCode = topFields.second
+                }
+
+                val outRgba = Mat()
+                val warpedBitmap = Bitmap.createBitmap(ww, wh, Bitmap.Config.ARGB_8888)
+                try {
+                    Imgproc.cvtColor(warped, outRgba, Imgproc.COLOR_BGR2RGBA)
+                    Utils.matToBitmap(outRgba, warpedBitmap)
+                } finally {
+                    outRgba.release()
+                }
+
+                return OmrScanResult.Success(
+                    OmrScanOutput(
+                        warpedBitmap = warpedBitmap,
+                        detectedAnswers = detectedAnswers,
+                        bubbleCoords = bubbleCoords,
+                        detectedBookletCode = bookletCode,
+                        detectedRollNumber = rollNumber,
+                        detectedSubjectCode = subjectCode,
+                        topBoxVisible = topVisible,
+                        isPinkSheet = isPink,
+                        alignmentMode = alignmentMode,
+                        confidenceThreshold = threshold,
+                        dividerHits = dividerHits,
+                        autoBlocksFound = autoAligned?.blocksFound ?: 0,
+                        physicalRowsPerBlock = autoAligned?.rowsPerBlock ?: 40,
+                        quadCornersOnSource = srcCorners.toList(),
+                        borderDetected = borderDetected,
+                        quadCornersNorm = normCorners
+                    )
+                )
+            } finally {
+                channels.forEach { it.release() }
+                alignChannel.release()
+                darkMap.release()
+                gray.release()
+            }
+        } finally {
+            srcMat.release()
+            dstMat.release()
+            homography.release()
+            warped.release()
         }
     }
 

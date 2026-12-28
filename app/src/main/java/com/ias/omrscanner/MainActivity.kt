@@ -36,6 +36,7 @@ import com.ias.omrscanner.ui.screens.ChangelogScreen
 import com.ias.omrscanner.ui.screens.HistoryScreen
 import com.ias.omrscanner.ui.screens.HomeScreen
 import com.ias.omrscanner.ui.screens.KeysScreen
+import com.ias.omrscanner.ui.screens.PdfReportsScreen
 import com.ias.omrscanner.ui.screens.PreviewScreen
 import com.ias.omrscanner.ui.screens.ResultScreen
 import com.ias.omrscanner.ui.screens.ScanScreen
@@ -47,6 +48,7 @@ private object Routes {
     const val SCAN = "scan"
     const val PREVIEW = "preview"
     const val KEYS = "keys"
+    const val PDF_REPORTS = "pdf_reports"
     const val ANALYTICS = "analytics"
     const val HISTORY = "history"
     const val RESULT = "result"
@@ -137,6 +139,7 @@ class MainActivity : ComponentActivity() {
                                 viewModel = viewModel,
                                 onStartScan = { navigateTop(Routes.SCAN) },
                                 onOpenKeys = { navigateTop(Routes.KEYS) },
+                                onOpenPdfReports = { navController.navigate(Routes.PDF_REPORTS) },
                                 onOpenAnalytics = { navigateTop(Routes.ANALYTICS) },
                                 onOpenHistory = { navigateTop(Routes.HISTORY) },
                                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
@@ -171,6 +174,12 @@ class MainActivity : ComponentActivity() {
                         composable(Routes.KEYS) {
                             KeysScreen(viewModel = viewModel)
                         }
+                        composable(Routes.PDF_REPORTS) {
+                            PdfReportsScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
                         composable(Routes.ANALYTICS) {
                             AnalyticsScreen(viewModel = viewModel)
                         }
@@ -179,7 +188,8 @@ class MainActivity : ComponentActivity() {
                                 viewModel = viewModel,
                                 onOpenScan = {
                                     navController.navigate(Routes.RESULT) { launchSingleTop = true }
-                                }
+                                },
+                                onOpenPdfReports = { navController.navigate(Routes.PDF_REPORTS) }
                             )
                         }
                         composable(Routes.RESULT) {
@@ -193,7 +203,8 @@ class MainActivity : ComponentActivity() {
                             SettingsScreen(
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() },
-                                onOpenChangelog = { navController.navigate(Routes.CHANGELOG) }
+                                onOpenChangelog = { navController.navigate(Routes.CHANGELOG) },
+                                onOpenPdfReports = { navController.navigate(Routes.PDF_REPORTS) }
                             )
                         }
                         composable(Routes.CHANGELOG) {

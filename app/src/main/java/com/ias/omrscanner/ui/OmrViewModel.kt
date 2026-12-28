@@ -22,24 +22,30 @@ import com.ias.omrscanner.data.ScanStorage
 import com.ias.omrscanner.data.SettingsStore
 import com.ias.omrscanner.data.ThemeMode
 import com.ias.omrscanner.omr.BubbleCoord
+import com.ias.omrscanner.omr.ManagedPdfReport
 import com.ias.omrscanner.omr.OmrAnnotator
 import com.ias.omrscanner.omr.OmrEngine
 import com.ias.omrscanner.omr.OmrGrader
 import com.ias.omrscanner.omr.OmrScanResult
 import com.ias.omrscanner.omr.OmrTemplate
 import com.ias.omrscanner.omr.PdfReportGenerator
+import com.ias.omrscanner.omr.PdfReportStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Calendar
+import java.util.TimeZone
 
 /**
  * Holds a scanned/imported OMR sheet BEFORE evaluation so the user can inspect
- * bubble alignment, fine-tune X/Y offset, and pick or manually paste an answer key.
+ * bubble alignment, drag 4 corners if borders were missed, fine-tune scale & X/Y offset,
+ * choose exam mode / test date, and pick or manually paste an answer key.
  */
 data class PendingPreviewSession(
+    val sourceBitmap: Bitmap? = null,
     val warpedBitmap: Bitmap,
     val previewOverlayBitmap: Bitmap,
     val autoBubbleCoords: List<List<BubbleCoord>>?,
@@ -54,12 +60,19 @@ data class PendingPreviewSession(
     val autoBlocksFound: Int,
     val physicalRowsPerBlock: Int,
     val sensitivity: BubbleSensitivity,
+    val borderDetected: Boolean = true,
+    val quadCornersNorm: List<Pair<Float, Float>> = listOf(0f to 0f, 1f to 0f, 1f to 1f, 0f to 1f),
     val nudgeU: Float = 0f,
-    val nudgeV: Float = 0f
+    val nudgeV: Float = 0f,
+    val scaleU: Float = 1f,
+    val scaleV: Float = 1f,
+    val testDateMillis: Long = System.currentTimeMillis(),
+    val testName: String = ""
 )
 
 data class ActiveResultSession(
     val savedRecordId: Long? = null,
+    val scanName: String = "",
     val warpedBitmap: Bitmap?,
     val annotatedBitmap: Bitmap?,
     val bubbleCoords: List<List<BubbleCoord>>? = null,
@@ -99,6 +112,9 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _scans = MutableStateFlow<List<ScanRecord>>(emptyList())
     val scans: StateFlow<List<ScanRecord>> = _scans.asStateFlow()
+
+    private val _pdfReports = MutableStateFlow<List<ManagedPdfReport>>(emptyList())
+    val pdfReports: StateFlow<List<ManagedPdfReport>> = _pdfReports.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -161,12 +177,20 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val keys = db.getAllAnswerKeys()
             val history = db.getAllScans()
+            val pdfs = PdfReportStore.listReports(getApplication())
             _answerKeys.value = keys
             _scans.value = history
+            _pdfReports.value = pdfs
             if (keys.isNotEmpty() && keys.none { it.id == _selectedKeyId.value }) {
                 val match = keys.firstOrNull { it.examMode == _activeExamMode.value } ?: keys.first()
                 _selectedKeyId.value = match.id
             }
+        }
+    }
+
+    fun refreshPdfReports() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _pdfReports.value = PdfReportStore.listReports(getApplication())
         }
     }
 
@@ -189,12 +213,11 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
     fun processBitmapForPreview(bitmap: Bitmap, recycleSourceAfter: Boolean = false, onPreviewReady: () -> Unit) {
         if (_isScanning.value) return
         _isScanning.value = true
-        runScanInternal(bitmap, recycleSourceAfter, onPreviewReady)
+        runScanInternal(bitmap, onPreviewReady)
     }
 
     /**
-     * Single uninterrupted loading pipeline for gallery imports (fixes double-spinner flicker
-     * and recycles the temporary decoded Bitmap after OpenCV finishes).
+     * Single uninterrupted loading pipeline for gallery imports.
      */
     fun processGalleryUriForPreview(uri: Uri, onPreviewReady: () -> Unit) {
         if (_isScanning.value) return
@@ -208,27 +231,31 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 _message.value = "Unable to open the selected image."
                 return@launch
             }
-            runScanInternal(bmp, recycleSourceAfter = true, onPreviewReady = onPreviewReady)
+            runScanInternal(bmp, onPreviewReady = onPreviewReady)
         }
     }
 
-    private fun runScanInternal(bitmap: Bitmap, recycleSourceAfter: Boolean, onPreviewReady: () -> Unit) {
+    private fun downscaleForCornerPreview(src: Bitmap, maxEdge: Int = 1600): Bitmap {
+        val largest = maxOf(src.width, src.height)
+        if (largest <= maxEdge) return src
+        val ratio = maxEdge.toFloat() / largest.toFloat()
+        val nw = (src.width * ratio).toInt().coerceAtLeast(1)
+        val nh = (src.height * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(src, nw, nh, true)
+    }
+
+    private fun runScanInternal(bitmap: Bitmap, onPreviewReady: () -> Unit) {
         val currentSettings = _settings.value
         val activeQ = _activeExamMode.value.questionCount
 
         viewModelScope.launch {
+            val keptSource = withContext(Dispatchers.Default) { downscaleForCornerPreview(bitmap) }
             val result = withContext(Dispatchers.Default) {
-                try {
-                    OmrEngine.scanSheet(
-                        sourceBitmap = bitmap,
-                        settings = currentSettings,
-                        expectedQuestionCount = activeQ
-                    )
-                } finally {
-                    if (recycleSourceAfter && !bitmap.isRecycled) {
-                        bitmap.recycle()
-                    }
-                }
+                OmrEngine.scanSheet(
+                    sourceBitmap = bitmap,
+                    settings = currentSettings,
+                    expectedQuestionCount = activeQ
+                )
             }
             when (result) {
                 is OmrScanResult.Failure -> {
@@ -247,6 +274,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     _pendingPreview.value = PendingPreviewSession(
+                        sourceBitmap = keptSource,
                         warpedBitmap = out.warpedBitmap,
                         previewOverlayBitmap = previewOverlay,
                         autoBubbleCoords = if (out.alignmentMode == "AUTO") out.bubbleCoords else null,
@@ -260,8 +288,14 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                         alignmentMode = out.alignmentMode,
                         autoBlocksFound = out.autoBlocksFound,
                         physicalRowsPerBlock = out.physicalRowsPerBlock,
-                        sensitivity = currentSettings.sensitivity
+                        sensitivity = currentSettings.sensitivity,
+                        borderDetected = out.borderDetected,
+                        quadCornersNorm = out.quadCornersNorm,
+                        testDateMillis = System.currentTimeMillis()
                     )
+                    if (!out.borderDetected) {
+                        _message.value = "4 borders not auto-detected — drag corners or adjust alignment manually."
+                    }
                     onPreviewReady()
                 }
             }
@@ -270,18 +304,101 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Re-warps the original source image using 4 user-placed corners (TL, TR, BR, BL normalized 0..1)
+     * and re-runs auto-alignment + bubble detection while preserving user's test name & date.
+     */
+    fun applyManualCorners(cornersNorm: List<Pair<Float, Float>>, onDone: () -> Unit = {}) {
+        val current = _pendingPreview.value ?: return
+        val src = current.sourceBitmap ?: return
+        if (_isScanning.value) return
+        _isScanning.value = true
+        val currentSettings = _settings.value.copy(sensitivity = current.sensitivity)
+        val activeQ = _activeExamMode.value.questionCount
+
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                OmrEngine.scanWithManualCorners(
+                    sourceBitmap = src,
+                    cornersNorm = cornersNorm,
+                    settings = currentSettings,
+                    expectedQuestionCount = activeQ
+                )
+            }
+            when (result) {
+                is OmrScanResult.Failure -> _message.value = result.message
+                is OmrScanResult.Success -> {
+                    val out = result.output
+                    val physicalTotal = (out.autoBlocksFound * out.physicalRowsPerBlock)
+                        .takeIf { it > 0 } ?: OmrTemplate.QUESTION_COUNT
+                    val previewOverlay = withContext(Dispatchers.Default) {
+                        OmrAnnotator.renderPreviewOverlay(
+                            warpedBitmap = out.warpedBitmap,
+                            bubbleCoords = out.bubbleCoords,
+                            detectedAnswers = out.detectedAnswers,
+                            activeQuestionCount = minOf(OmrTemplate.QUESTION_COUNT, physicalTotal)
+                        )
+                    }
+                    _pendingPreview.value = current.copy(
+                        warpedBitmap = out.warpedBitmap,
+                        previewOverlayBitmap = previewOverlay,
+                        autoBubbleCoords = if (out.alignmentMode == "AUTO") out.bubbleCoords else null,
+                        activeBubbleCoords = out.bubbleCoords,
+                        detectedAnswers = out.detectedAnswers,
+                        detectedBookletCode = out.detectedBookletCode,
+                        detectedRollNumber = out.detectedRollNumber,
+                        detectedSubjectCode = out.detectedSubjectCode,
+                        topBoxVisible = out.topBoxVisible,
+                        isPinkSheet = out.isPinkSheet,
+                        alignmentMode = out.alignmentMode,
+                        autoBlocksFound = out.autoBlocksFound,
+                        physicalRowsPerBlock = out.physicalRowsPerBlock,
+                        borderDetected = true,
+                        quadCornersNorm = out.quadCornersNorm,
+                        nudgeU = 0f,
+                        nudgeV = 0f,
+                        scaleU = 1f,
+                        scaleV = 1f
+                    )
+                    _message.value = if (out.alignmentMode == "AUTO") {
+                        "Manual corners applied · Auto-Aligned ${out.autoBlocksFound}×${out.physicalRowsPerBlock}"
+                    } else {
+                        "Manual corners applied · Template ready"
+                    }
+                    onDone()
+                }
+            }
+            _isScanning.value = false
+        }
+    }
+
+    fun updatePendingTestDate(dateMillis: Long) {
+        val current = _pendingPreview.value ?: return
+        _pendingPreview.value = current.copy(testDateMillis = dateMillis)
+    }
+
+    fun updatePendingTestName(name: String) {
+        val current = _pendingPreview.value ?: return
+        _pendingPreview.value = current.copy(testName = name)
+    }
+
+    /**
      * Live alignment fine-tuning right inside Pre-Grade Preview: shift grid by (du, dv),
-     * switch between Auto-Aligned and Template coordinates, or adjust bubble fill sensitivity.
+     * scale grid width/height around center, switch between Auto-Aligned and Template coordinates,
+     * or adjust bubble fill sensitivity.
      */
     fun adjustPendingPreview(
         newNudgeU: Float? = null,
         newNudgeV: Float? = null,
         newMode: String? = null,
-        newSensitivity: BubbleSensitivity? = null
+        newSensitivity: BubbleSensitivity? = null,
+        newScaleU: Float? = null,
+        newScaleV: Float? = null
     ) {
         val current = _pendingPreview.value ?: return
         val nudgeU = newNudgeU ?: current.nudgeU
         val nudgeV = newNudgeV ?: current.nudgeV
+        val scaleU = (newScaleU ?: current.scaleU).coerceIn(0.6f, 1.3f)
+        val scaleV = (newScaleV ?: current.scaleV).coerceIn(0.6f, 1.3f)
         val mode = newMode ?: current.alignmentMode
         val sensitivity = newSensitivity ?: current.sensitivity
 
@@ -293,10 +410,12 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
             }
             val shiftedCoords = baseCoords.map { row ->
                 row.map { b ->
+                    val su = 0.5f + (b.u - 0.5f) * scaleU + nudgeU
+                    val sv = 0.5f + (b.v - 0.5f) * scaleV + nudgeV
                     BubbleCoord(
-                        u = (b.u + nudgeU).coerceIn(0.01f, 0.99f),
-                        v = (b.v + nudgeV).coerceIn(0.01f, 0.99f),
-                        rU = b.rU
+                        u = su.coerceIn(0.01f, 0.99f),
+                        v = sv.coerceIn(0.01f, 0.99f),
+                        rU = (b.rU * ((scaleU + scaleV) / 2f)).coerceIn(0.005f, 0.03f)
                     )
                 }
             }
@@ -325,7 +444,9 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 alignmentMode = mode,
                 sensitivity = sensitivity,
                 nudgeU = nudgeU,
-                nudgeV = nudgeV
+                nudgeV = nudgeV,
+                scaleU = scaleU,
+                scaleV = scaleV
             )
         }
     }
@@ -417,6 +538,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
             )
             _activeResult.value = ActiveResultSession(
                 savedRecordId = null,
+                scanName = preview.testName.trim(),
                 warpedBitmap = preview.warpedBitmap,
                 annotatedBitmap = annotated,
                 bubbleCoords = preview.activeBubbleCoords,
@@ -429,7 +551,8 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 alignmentMode = preview.alignmentMode,
                 autoBlocksFound = preview.autoBlocksFound,
                 selectedKey = key,
-                grading = grading
+                grading = grading,
+                scannedAt = preview.testDateMillis
             )
             withContext(Dispatchers.Main) { onResultReady() }
         }
@@ -557,6 +680,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
             val record = ScanRecord(
                 answerKeyId = session.selectedKey.id,
                 answerKeyName = session.selectedKey.name,
+                scanName = session.scanName.trim(),
                 examMode = g.examMode,
                 paperType = g.paperType,
                 alignmentMode = session.alignmentMode,
@@ -604,6 +728,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
             bookletCode = bookletOverride ?: session.bookletCode,
             alignmentMode = session.alignmentMode,
             scannedAt = session.scannedAt,
+            scanName = session.scanName,
             shareAfter = shareAfter
         )
     }
@@ -622,6 +747,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                     answerKeyId = record.answerKeyId,
                     answerKeyName = record.answerKeyName,
                     examMode = record.examMode,
+                    paperType = record.paperType,
                     questionCount = record.questionCount,
                     correctCount = record.correctCount,
                     wrongCount = record.wrongCount,
@@ -646,6 +772,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                     bookletCode = record.bookletCode,
                     alignmentMode = record.alignmentMode,
                     scannedAt = record.scannedAt,
+                    scanName = record.scanName,
                     shareAfter = shareAfter
                 )
             }
@@ -660,6 +787,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         bookletCode: String,
         alignmentMode: String,
         scannedAt: Long,
+        scanName: String,
         shareAfter: Boolean
     ) {
         viewModelScope.launch {
@@ -675,17 +803,19 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                         bookletCode = bookletCode,
                         alignmentMode = alignmentMode,
                         scannedAt = scannedAt,
-                        saveToDownloads = true
+                        saveToDownloads = true,
+                        scanName = scanName
                     )
                 }
             }
             result.onSuccess { pdf ->
+                refreshPdfReports()
                 if (shareAfter) {
                     val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", pdf.shareFile)
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "application/pdf"
                         putExtra(Intent.EXTRA_STREAM, uri)
-                        putExtra(Intent.EXTRA_SUBJECT, "ScanMate Report - ${grading.examMode.shortName}")
+                        putExtra(Intent.EXTRA_SUBJECT, "ScanMate Report - ${scanName.ifBlank { grading.examMode.shortName }}")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
@@ -714,6 +844,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                     answerKeyId = record.answerKeyId,
                     answerKeyName = "${record.answerKeyName} (archived)",
                     examMode = record.examMode,
+                    paperType = record.paperType,
                     questionCount = record.questionCount,
                     correctCount = record.correctCount,
                     wrongCount = record.wrongCount,
@@ -732,6 +863,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 name = record.answerKeyName,
                 bookletCode = record.bookletCode,
                 examMode = record.examMode,
+                paperType = record.paperType,
                 questionCount = record.questionCount
             )
             val warped = ScanStorage.loadBitmapFromFile(record.warpedImagePath)
@@ -739,6 +871,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
 
             _activeResult.value = ActiveResultSession(
                 savedRecordId = record.id,
+                scanName = record.scanName,
                 warpedBitmap = warped,
                 annotatedBitmap = annotated,
                 detectedAnswers = decoded,
@@ -758,12 +891,83 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateScanRecord(record: ScanRecord, newName: String, newDateMillis: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cleanName = newName.trim()
+            db.updateScanNameAndDate(record.id, cleanName, newDateMillis)
+            _scans.value = db.getAllScans()
+            val cur = _activeResult.value
+            if (cur != null && cur.savedRecordId == record.id) {
+                _activeResult.value = cur.copy(scanName = cleanName, scannedAt = newDateMillis)
+            }
+            _message.value = "Scan details updated."
+        }
+    }
+
     fun deleteScan(record: ScanRecord) {
         viewModelScope.launch(Dispatchers.IO) {
             db.deleteScan(record)
             _scans.value = db.getAllScans()
             _message.value = "Scan deleted."
         }
+    }
+
+    fun deletePdfReport(report: ManagedPdfReport) {
+        viewModelScope.launch(Dispatchers.IO) {
+            PdfReportStore.deleteReport(getApplication(), report)
+            _pdfReports.value = PdfReportStore.listReports(getApplication())
+            _message.value = "Deleted ${report.fileName}"
+        }
+    }
+
+    fun deleteAllPdfReports() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            _pdfReports.value.forEach { PdfReportStore.deleteReport(ctx, it) }
+            _pdfReports.value = PdfReportStore.listReports(ctx)
+            _message.value = "All PDF reports deleted."
+        }
+    }
+
+    fun resolvePdfUri(report: ManagedPdfReport): Uri? {
+        val ctx = getApplication<Application>()
+        return report.internalFile?.takeIf { it.exists() }?.let { file ->
+            runCatching {
+                FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            }.getOrNull()
+        } ?: report.mediaStoreUri
+    }
+
+    fun openPdfExternally(report: ManagedPdfReport) {
+        val ctx = getApplication<Application>()
+        val uri = resolvePdfUri(report) ?: run {
+            _message.value = "PDF file is no longer available."
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/pdf")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(Intent.createChooser(intent, "Open PDF").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { _message.value = "No external PDF app found." }
+    }
+
+    fun sharePdfReport(report: ManagedPdfReport) {
+        val ctx = getApplication<Application>()
+        val uri = resolvePdfUri(report) ?: run {
+            _message.value = "PDF file is no longer available."
+            return
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, report.fileName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(Intent.createChooser(intent, "Share PDF Report").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { _message.value = "No app available to share PDF." }
     }
 
     fun saveAnswerKey(key: AnswerKey) {
@@ -895,6 +1099,36 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        /**
+         * Merges the year/month/day selected in Material 3 DatePicker (UTC midnight)
+         * with the hour/minute/second of an existing local timestamp so IST/other offsets
+         * never shift the calendar day backward or forward.
+         */
+        fun mergePickerDateWithTime(utcPickerMillis: Long, referenceLocalMillis: Long): Long {
+            val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                timeInMillis = utcPickerMillis
+            }
+            val localCal = Calendar.getInstance().apply {
+                timeInMillis = referenceLocalMillis
+                set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+                set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+                set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+            }
+            return localCal.timeInMillis
+        }
+
+        fun localMillisToUtcPickerMillis(localMillis: Long): Long {
+            val localCal = Calendar.getInstance().apply { timeInMillis = localMillis }
+            return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                clear()
+                set(
+                    localCal.get(Calendar.YEAR),
+                    localCal.get(Calendar.MONTH),
+                    localCal.get(Calendar.DAY_OF_MONTH)
+                )
+            }.timeInMillis
+        }
+
         fun parseBulkAnswerKey(input: String): List<Pair<Int, String>> {
             val pairRegex = Regex("(\\d{1,3})\\s*[:.\\-)]\\s*([A-Da-d])")
             val pairMatches = pairRegex.findAll(input).toList()
