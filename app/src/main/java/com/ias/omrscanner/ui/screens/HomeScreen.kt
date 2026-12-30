@@ -125,7 +125,7 @@ fun HomeScreen(
                     Column {
                         Text("ScanMate", style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            text = if (settings.autoAlignEnabled) "Auto-Align Active · v2.0.5" else "Template Mode · v2.0.5",
+                            text = if (settings.autoAlignEnabled) "Auto-Align Active · v2.0.6" else "Template Mode · v2.0.6",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.secondary
                         )

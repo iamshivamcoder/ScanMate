@@ -177,9 +177,21 @@ data class ChangelogRelease(
 )
 
 object AppChangelog {
-    const val VERSION_POLICY = "Versioning: 2.0.1 → 2.0.2 → 2.0.3 → 2.0.4 → 2.0.5 → … → 2.0.9 → 2.1.0"
+    const val VERSION_POLICY = "Versioning: 2.0.1 → 2.0.2 → 2.0.3 → 2.0.4 → 2.0.5 → 2.0.6 → … → 2.0.9 → 2.1.0"
 
     val RELEASES = listOf(
+        ChangelogRelease(
+            version = "v2.0.6",
+            date = "December 2026",
+            title = "Copy Marked & Key, 3x Loupe + Zoom, Accurate Attempt Detection & Evaluation Audit",
+            highlights = listOf(
+                "UPDATED Copy button in Question Breakdown to 'Copy w/ Key' — copies every filtered question with both Marked option and Answer Key (e.g., Q3: Marked B | Key A).",
+                "ADDED 3x circular magnifying loupe with precision crosshair while dragging corners, plus pinch-to-zoom, double-tap zoom, +/−/Reset buttons, and parent-scroll locking in both Corner Crop and Preview/Result viewers.",
+                "FIXED inaccurate attempted counts: replaced p50/p92 thresholding with a shared bimodal p35/p97 + 1D Otsu + per-row contrast classifier (works even on 10–15% attempted sheets and blank rows), removed phantom (0.5, 0.5) unmapped coordinates, and tightened bubble sample radius.",
+                "FIXED evaluation audit bugs: saved scans/PDFs/Analytics now preserve their recorded Exam Mode & marking scheme via effectiveKeyForRecord, manual Template nudges render on Result, stale global modes no longer affect scans or key switching, duplicate option indices are deduplicated, and bulk key parser now strips noisy header lines and handles space-separated pairs.",
+                "ADDED Rotate 90° on Preview, Missing-Key completeness warning, Attempted Q1–QN pill, live PYQ/Mock toggle + Reset Overrides + No Key chip on Result, and Sort menu (Newest, Oldest, High/Low Score, A–Z) in History."
+            )
+        ),
         ChangelogRelease(
             version = "v2.0.5",
             date = "December 2026",

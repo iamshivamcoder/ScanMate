@@ -5,7 +5,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,12 +29,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -37,6 +45,7 @@ import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -76,16 +85,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ias.omrscanner.data.BubbleSensitivity
@@ -101,12 +116,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Shown immediately after capturing or importing an OMR sheet so the user can:
- * 1. Visually verify bubble alignment (or drag 4 corners manually if borders weren't detected).
+ * 1. Rotate sideways scans, visually verify alignment, OR drag 4 corners with a 3x magnifying loupe & pinch-zoom.
  * 2. Set the Test Date, optional Test Name, and Exam Mode / Marking Scheme (PYQ or Mock).
- * 3. Select a saved Answer Key OR paste/enter one manually right here.
+ * 3. Select a saved Answer Key (with completeness check) OR paste/enter one manually right here.
  * 4. Tap "Evaluate" to run grading and open the full Result screen.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -142,6 +158,7 @@ fun PreviewScreen(
     var showCornerEditor by remember(current.borderDetected) {
         mutableStateOf(!current.borderDetected && current.sourceBitmap != null)
     }
+    var isCanvasInteracting by remember { mutableStateOf(false) }
     var coarseNudge by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
 
@@ -171,9 +188,13 @@ fun PreviewScreen(
     } else {
         OmrTemplate.QUESTION_COUNT
     }
-    val markedSingle = current.detectedAnswers.take(physicalQ).count { it.size == 1 }
-    val markedMulti = current.detectedAnswers.take(physicalQ).count { it.size > 1 }
-    val blankCnt = physicalQ - markedSingle - markedMulti
+    val modeQ = manualExamMode.questionCount.coerceIn(1, OmrTemplate.QUESTION_COUNT)
+    val modeAttempted = current.detectedAnswers.take(modeQ).count { it.isNotEmpty() }
+    val modeMulti = current.detectedAnswers.take(modeQ).count { it.size > 1 }
+    val selectedSavedKey = answerKeys.firstOrNull { it.id == chosenKeyId }
+    val missingKeyCount = if (keyTab == 0 && selectedSavedKey != null) {
+        (0 until modeQ).count { i -> selectedSavedKey.answers.getOrNull(i)?.uppercase()?.trim() !in OmrTemplate.OPTION_LABELS }
+    } else 0
 
     Scaffold(
         topBar = {
@@ -183,7 +204,7 @@ fun PreviewScreen(
                         Text("Preview & Setup", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = when {
-                                showCornerEditor -> "Manual 4-Corner Crop"
+                                showCornerEditor -> "Manual 4-Corner Crop (Loupe)"
                                 !current.borderDetected -> "Full Image · Manual Adjust"
                                 current.alignmentMode == "AUTO" -> "Auto-Aligned: ${current.autoBlocksFound}×${current.physicalRowsPerBlock} (${physicalQ}Q)"
                                 else -> "Template Mode (${if (current.isPinkSheet) "Pink" else "B&W"})"
@@ -200,6 +221,16 @@ fun PreviewScreen(
                 },
                 actions = {
                     if (current.sourceBitmap != null) {
+                        IconButton(
+                            onClick = { viewModel.rotatePendingSource90(clockwise = true) },
+                            enabled = !isScanning
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.RotateRight,
+                                contentDescription = "Rotate sheet 90 degrees",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         IconButton(onClick = { showCornerEditor = !showCornerEditor }) {
                             Icon(
                                 Icons.Rounded.Crop,
@@ -227,10 +258,9 @@ fun PreviewScreen(
                 Button(
                     onClick = {
                         if (keyTab == 0) {
-                            val selected = answerKeys.firstOrNull { it.id == chosenKeyId }
-                            if (selected != null) {
+                            if (selectedSavedKey != null) {
                                 viewModel.evaluatePendingWithSavedKey(
-                                    key = selected,
+                                    key = selectedSavedKey,
                                     examMode = manualExamMode,
                                     paperType = manualPaperType,
                                     applyModeScheme = true,
@@ -250,7 +280,7 @@ fun PreviewScreen(
                             )
                         }
                     },
-                    enabled = !isScanning && (if (keyTab == 0) answerKeys.any { it.id == chosenKeyId } else parsedManual.isNotEmpty()),
+                    enabled = !isScanning && (if (keyTab == 0) selectedSavedKey != null else parsedManual.isNotEmpty()),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -274,7 +304,7 @@ fun PreviewScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .background(MaterialTheme.colorScheme.background)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberScrollState(), enabled = !isCanvasInteracting)
         ) {
             if (!current.borderDetected) {
                 Surface(
@@ -286,7 +316,7 @@ fun PreviewScreen(
                         .border(1.dp, OutcomeMulti.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                 ) {
                     Text(
-                        text = "4 borders couldn't be auto-detected, so the full sheet was loaded. Drag the 4 corner handles onto the grid/sheet corners and tap Apply Corners — or use Fine-Tune Alignment below.",
+                        text = "4 borders couldn't be auto-detected, so the full sheet was loaded. Pinch to zoom, drag each corner handle (with magnifying loupe), and tap Apply Corners — or use Fine-Tune Alignment.",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
@@ -295,26 +325,30 @@ fun PreviewScreen(
             }
 
             if (showCornerEditor && current.sourceBitmap != null) {
-                // Interactive 4-corner manual border selector
                 ManualCornerEditor(
                     sourceBitmap = current.sourceBitmap,
                     corners = corners,
                     isApplying = isScanning,
+                    onInteractingChange = { isCanvasInteracting = it },
                     onReset = {
                         corners[0] = 0.05f to 0.05f
                         corners[1] = 0.95f to 0.05f
                         corners[2] = 0.95f to 0.95f
                         corners[3] = 0.05f to 0.95f
                     },
-                    onSkipToGrid = { showCornerEditor = false },
+                    onSkipToGrid = {
+                        isCanvasInteracting = false
+                        showCornerEditor = false
+                    },
                     onApply = {
+                        isCanvasInteracting = false
                         viewModel.applyManualCorners(corners.toList()) {
                             showCornerEditor = false
                         }
                     }
                 )
             } else {
-                // Zoomable Preview Overlay showing detected bubble circles
+                // Zoomable Preview Overlay showing detected bubble circles (+, -, double-tap, pinch-zoom)
                 var scale by remember { mutableFloatStateOf(1f) }
                 var offset by remember { mutableStateOf(Offset.Zero) }
                 val bmp = current.previewOverlayBitmap
@@ -323,16 +357,44 @@ fun PreviewScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(290.dp)
+                        .height(340.dp)
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xFF0F172A))
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
                         .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val next = (scale * zoom).coerceIn(1f, 4.5f)
-                                scale = next
-                                offset = if (next == 1f) Offset.Zero else offset + pan
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.2f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.6f
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                var lockedScroll = false
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pointerCount = event.changes.count { it.pressed }
+                                    if (pointerCount >= 2 || scale > 1.05f) {
+                                        if (!lockedScroll) {
+                                            lockedScroll = true
+                                            isCanvasInteracting = true
+                                        }
+                                        val zoomChange = event.calculateZoom()
+                                        val panChange = event.calculatePan()
+                                        val next = (scale * zoomChange).coerceIn(1f, 5f)
+                                        scale = next
+                                        offset = if (next <= 1.01f) Offset.Zero else offset + panChange
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                                isCanvasInteracting = false
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -346,32 +408,71 @@ fun PreviewScreen(
                             .fillMaxSize()
                             .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
                     )
+                    // Status pill showing Active Exam Mode attempted count vs total sheet Qs
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = Color.Black.copy(alpha = 0.65f),
+                        color = Color.Black.copy(alpha = 0.68f),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(8.dp)
                     ) {
                         Text(
-                            text = "$markedSingle marked · $blankCnt blank" +
-                                (if (markedMulti > 0) " · $markedMulti multi" else "") +
+                            text = "Attempted Q1–Q$modeQ: $modeAttempted" +
+                                (if (modeMulti > 0) " ($modeMulti multi)" else "") +
+                                " · Sheet: ${physicalQ}Q" +
                                 (if (current.detectedBookletCode.isNotBlank()) " · Set ${current.detectedBookletCode}" else ""),
                             color = Color.White,
                             fontSize = 11.sp,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
-                    if (scale > 1.05f) {
+                    // On-screen zoom buttons (+, -, Reset)
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color.Black.copy(alpha = 0.65f),
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.62f),
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .clickable { scale = 1f; offset = Offset.Zero }
+                                .size(30.dp)
+                                .clickable {
+                                    val next = (scale - 0.6f).coerceAtLeast(1f)
+                                    scale = next
+                                    if (next <= 1.01f) offset = Offset.Zero
+                                }
                         ) {
-                            Text("Reset Zoom", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Remove, contentDescription = "Zoom out", tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.62f),
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clickable { scale = (scale + 0.6f).coerceAtMost(5f) }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Zoom in", tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        if (scale > 1.05f) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.Black.copy(alpha = 0.68f),
+                                modifier = Modifier.clickable { scale = 1f; offset = Offset.Zero }
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "%.1fx · Reset", scale),
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -410,28 +511,25 @@ fun PreviewScreen(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Mode switch Auto vs Template + Fine/Coarse
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(
-                                    selected = current.alignmentMode == "AUTO",
-                                    enabled = current.autoBubbleCoords != null,
-                                    onClick = { viewModel.adjustPendingPreview(newMode = "AUTO") },
-                                    label = { Text("Auto") }
-                                )
-                                FilterChip(
-                                    selected = current.alignmentMode == "TEMPLATE",
-                                    onClick = { viewModel.adjustPendingPreview(newMode = "TEMPLATE") },
-                                    label = { Text("Template") }
-                                )
-                                FilterChip(
-                                    selected = coarseNudge,
-                                    onClick = { coarseNudge = !coarseNudge },
-                                    label = { Text(if (coarseNudge) "Fast" else "Fine") }
-                                )
-                            }
+                            FilterChip(
+                                selected = current.alignmentMode == "AUTO",
+                                enabled = current.autoBubbleCoords != null,
+                                onClick = { viewModel.adjustPendingPreview(newMode = "AUTO") },
+                                label = { Text("Auto") }
+                            )
+                            FilterChip(
+                                selected = current.alignmentMode == "TEMPLATE",
+                                onClick = { viewModel.adjustPendingPreview(newMode = "TEMPLATE") },
+                                label = { Text("Template") }
+                            )
+                            FilterChip(
+                                selected = coarseNudge,
+                                onClick = { coarseNudge = !coarseNudge },
+                                label = { Text(if (coarseNudge) "Fast" else "Fine") }
+                            )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -637,6 +735,24 @@ fun PreviewScreen(
                 }
             }
 
+            if (missingKeyCount > 0 && selectedSavedKey != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = OutcomeMulti.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                        .border(1.dp, OutcomeMulti.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                ) {
+                    Text(
+                        text = "Key \"${selectedSavedKey.name}\" is missing $missingKeyCount answer(s) in Q1–Q$modeQ. Those questions will be marked No Key and excluded from max marks.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
 
             // Mode Picker: Saved Answer Key vs Paste / Enter Manually
@@ -664,7 +780,6 @@ fun PreviewScreen(
             Spacer(Modifier.height(10.dp))
 
             if (keyTab == 0) {
-                // Saved Answer Key Selector (full-width readable names)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -757,7 +872,6 @@ fun PreviewScreen(
                     }
                 }
             } else {
-                // Inline Manual Paste / Entry
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -780,7 +894,7 @@ fun PreviewScreen(
                             value = manualPaste,
                             onValueChange = { manualPaste = it },
                             label = { Text("Paste or type answers") },
-                            placeholder = { Text("ABCDACBD...  or  1:A, 2:B, 3-C ...") },
+                            placeholder = { Text("ABCD... or 1:A, 2:B or 1 A 2 B") },
                             minLines = 4,
                             maxLines = 8,
                             modifier = Modifier.fillMaxWidth()
@@ -842,31 +956,53 @@ fun PreviewScreen(
     }
 }
 
+private val CORNER_LABELS = arrayOf("TL", "TR", "BR", "BL")
+
+/**
+ * High-precision 4-corner border editor with:
+ * - Pinch-to-zoom (1x to 5x) + panning + on-screen +/-/Reset zoom buttons
+ * - Dynamic parent-scroll locking so gestures never fight vertical scrolling
+ * - Live 3x circular magnifying loupe with precision crosshair while dragging any corner
+ */
 @Composable
 private fun ManualCornerEditor(
     sourceBitmap: android.graphics.Bitmap,
     corners: androidx.compose.runtime.snapshots.SnapshotStateList<Pair<Float, Float>>,
     isApplying: Boolean,
+    onInteractingChange: (Boolean) -> Unit,
     onReset: () -> Unit,
     onSkipToGrid: () -> Unit,
     onApply: () -> Unit
 ) {
     val density = LocalDensity.current
-    val handleRadiusPx = with(density) { 14.dp.toPx() }
-    val touchSlopPx = with(density) { 42.dp.toPx() }
-    var activeCornerIdx by remember { mutableIntStateOf(-1) }
+    val handleRadiusPx = with(density) { 12.dp.toPx() }
+    val touchSlopPx = with(density) { 40.dp.toPx() }
+    val loupeRadiusPx = with(density) { 52.dp.toPx() }
+    val loupeOffsetPx = with(density) { 82.dp.toPx() }
 
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    val imageBitmap = remember(sourceBitmap) { sourceBitmap.asImageBitmap() }
+    var activeCornerIdx by remember { mutableIntStateOf(-1) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(320.dp)
+                .height(380.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color(0xFF0F172A))
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
         ) {
             val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val cx = boxW / 2f
+            val cy = boxH / 2f
+
             val imgAspect = sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1).toFloat()
             val boxAspect = boxW / boxH
             val drawW: Float
@@ -885,49 +1021,109 @@ private fun ManualCornerEditor(
                 offY = 0f
             }
 
-            Image(
-                bitmap = sourceBitmap.asImageBitmap(),
-                contentDescription = "Original sheet for 4-corner placement",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
+            fun normToScreen(u: Float, v: Float, s: Float, p: Offset): Offset {
+                val baseX = offX + u * drawW
+                val baseY = offY + v * drawH
+                return Offset(cx + (baseX - cx) * s + p.x, cy + (baseY - cy) * s + p.y)
+            }
+
+            fun screenToNorm(sx: Float, sy: Float, s: Float, p: Offset): Pair<Float, Float> {
+                val baseX = (sx - p.x - cx) / s + cx
+                val baseY = (sy - p.y - cy) / s + cy
+                val u = ((baseX - offX) / drawW).coerceIn(0f, 1f)
+                val v = ((baseY - offY) / drawH).coerceIn(0f, 1f)
+                return u to v
+            }
+
+            fun clampPan(p: Offset, s: Float): Offset {
+                if (s <= 1.01f) return Offset.Zero
+                val maxX = (drawW * s) / 2f
+                val maxY = (drawH * s) / 2f
+                return Offset(p.x.coerceIn(-maxX, maxX), p.y.coerceIn(-maxY, maxY))
+            }
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(drawW, drawH, offX, offY) {
-                        detectDragGestures(
-                            onDragStart = { start ->
-                                var bestIdx = -1
-                                var bestDist = touchSlopPx
-                                for (i in 0 until 4) {
-                                    val px = offX + corners[i].first * drawW
-                                    val py = offY + corners[i].second * drawH
-                                    val d = hypot(start.x - px, start.y - py)
-                                    if (d < bestDist) {
-                                        bestDist = d
-                                        bestIdx = i
-                                    }
-                                }
-                                activeCornerIdx = bestIdx
-                            },
-                            onDragEnd = { activeCornerIdx = -1 },
-                            onDragCancel = { activeCornerIdx = -1 },
-                            onDrag = { change, _ ->
-                                val idx = activeCornerIdx
-                                if (idx in 0..3) {
-                                    change.consume()
-                                    val nx = ((change.position.x - offX) / drawW).coerceIn(0.0f, 1.0f)
-                                    val ny = ((change.position.y - offY) / drawH).coerceIn(0.0f, 1.0f)
-                                    corners[idx] = nx to ny
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            onInteractingChange(true)
+                            var draggingIdx = -1
+                            var bestDist = touchSlopPx
+                            for (i in 0 until 4) {
+                                val pt = normToScreen(corners[i].first, corners[i].second, scale, pan)
+                                val d = hypot(down.position.x - pt.x, down.position.y - pt.y)
+                                if (d < bestDist) {
+                                    bestDist = d
+                                    draggingIdx = i
                                 }
                             }
-                        )
+                            activeCornerIdx = draggingIdx
+
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.size >= 2) {
+                                    // Two-finger pinch zoom & pan takes priority cleanly
+                                    activeCornerIdx = -1
+                                    draggingIdx = -1
+                                    val z = event.calculateZoom()
+                                    val p = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val oldScale = scale
+                                    val newScale = (oldScale * z).coerceIn(1f, 5f)
+                                    val ratio = newScale / oldScale
+                                    val newPan = if (newScale <= 1.01f) {
+                                        Offset.Zero
+                                    } else {
+                                        val dxC = centroid.x - cx
+                                        val dyC = centroid.y - cy
+                                        Offset(
+                                            pan.x * ratio + dxC * (1f - ratio) + p.x,
+                                            pan.y * ratio + dyC * (1f - ratio) + p.y
+                                        )
+                                    }
+                                    scale = newScale
+                                    pan = clampPan(newPan, newScale)
+                                    event.changes.forEach { it.consume() }
+                                } else if (pressed.size == 1) {
+                                    val ch = pressed[0]
+                                    if (draggingIdx in 0..3) {
+                                        val (nu, nv) = screenToNorm(ch.position.x, ch.position.y, scale, pan)
+                                        corners[draggingIdx] = nu to nv
+                                        ch.consume()
+                                    } else if (scale > 1.05f) {
+                                        val delta = ch.position - ch.previousPosition
+                                        pan = clampPan(pan + delta, scale)
+                                        ch.consume()
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            activeCornerIdx = -1
+                            onInteractingChange(false)
+                        }
                     }
             ) {
-                val pts = corners.map { (u, v) ->
-                    Offset(offX + u * drawW, offY + v * drawH)
+                // 1. Draw the zoomed/panned source image directly inside clipped box
+                clipRect {
+                    val topLeft = normToScreen(0f, 0f, scale, pan)
+                    val bottomRight = normToScreen(1f, 1f, scale, pan)
+                    drawImage(
+                        image = imageBitmap,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(sourceBitmap.width, sourceBitmap.height),
+                        dstOffset = IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()),
+                        dstSize = IntSize(
+                            (bottomRight.x - topLeft.x).roundToInt().coerceAtLeast(1),
+                            (bottomRight.y - topLeft.y).roundToInt().coerceAtLeast(1)
+                        )
+                    )
                 }
+
+                // 2. Draw quad polygon
+                val pts = corners.map { (u, v) -> normToScreen(u, v, scale, pan) }
                 val path = Path().apply {
                     moveTo(pts[0].x, pts[0].y)
                     lineTo(pts[1].x, pts[1].y)
@@ -936,22 +1132,178 @@ private fun ManualCornerEditor(
                     close()
                 }
                 drawPath(path, color = Color(0xFF14B8A6).copy(alpha = 0.14f))
-                drawPath(path, color = Color(0xFF2DD4BF), style = Stroke(width = 3.5f))
+                drawPath(path, color = Color(0xFF2DD4BF), style = Stroke(width = 3.2f))
 
+                // 3. Draw corner handles (fixed screen size so they stay easy to grab at any zoom)
                 pts.forEachIndexed { idx, p ->
                     val active = idx == activeCornerIdx
+                    val r = if (active) handleRadiusPx * 1.15f else handleRadiusPx
                     drawCircle(
                         color = if (active) Color(0xFFF59E0B) else Color(0xFF0F4C5C),
-                        radius = if (active) handleRadiusPx * 1.2f else handleRadiusPx,
+                        radius = r,
                         center = p
                     )
                     drawCircle(
                         color = Color.White,
-                        radius = if (active) handleRadiusPx * 1.2f else handleRadiusPx,
+                        radius = r,
                         center = p,
                         style = Stroke(width = 3f)
                     )
                 }
+
+                // 4. Precision Magnifying Loupe while actively dragging a corner handle!
+                val dIdx = activeCornerIdx
+                if (dIdx in 0..3) {
+                    val (u, v) = corners[dIdx]
+                    val fingerPt = pts[dIdx]
+                    val loupeY = if (fingerPt.y - loupeOffsetPx - loupeRadiusPx < 10f) {
+                        (fingerPt.y + loupeOffsetPx).coerceAtMost(size.height - loupeRadiusPx - 8f)
+                    } else {
+                        (fingerPt.y - loupeOffsetPx).coerceAtLeast(loupeRadiusPx + 8f)
+                    }
+                    val loupeX = fingerPt.x.coerceIn(loupeRadiusPx + 8f, size.width - loupeRadiusPx - 8f)
+                    val loupeCenter = Offset(loupeX, loupeY)
+
+                    // Sample patch from sourceBitmap (~3x relative zoom!)
+                    val sampleRadiusSrc = (minOf(sourceBitmap.width, sourceBitmap.height) / 13f / scale.coerceIn(1f, 3f)).coerceAtLeast(24f)
+                    val targetX = u * sourceBitmap.width
+                    val targetY = v * sourceBitmap.height
+                    val srcX1 = (targetX - sampleRadiusSrc).roundToInt().coerceIn(0, sourceBitmap.width - 1)
+                    val srcY1 = (targetY - sampleRadiusSrc).roundToInt().coerceIn(0, sourceBitmap.height - 1)
+                    val srcX2 = (targetX + sampleRadiusSrc).roundToInt().coerceIn(srcX1 + 1, sourceBitmap.width)
+                    val srcY2 = (targetY + sampleRadiusSrc).roundToInt().coerceIn(srcY1 + 1, sourceBitmap.height)
+
+                    // Map target pixel precisely onto loupe center even near image edges
+                    val patchW = (sampleRadiusSrc * 2f).coerceAtLeast(2f)
+                    val pxPerSrc = (loupeRadiusPx * 2f) / patchW
+                    val dstLeft = loupeCenter.x + (srcX1 - targetX) * pxPerSrc
+                    val dstTop = loupeCenter.y + (srcY1 - targetY) * pxPerSrc
+                    val dstW = (srcX2 - srcX1) * pxPerSrc
+                    val dstH = (srcY2 - srcY1) * pxPerSrc
+
+                    // Drop shadow
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        radius = loupeRadiusPx + 4f,
+                        center = loupeCenter + Offset(0f, 3f)
+                    )
+
+                    val circlePath = Path().apply {
+                        addOval(
+                            Rect(
+                                loupeCenter.x - loupeRadiusPx,
+                                loupeCenter.y - loupeRadiusPx,
+                                loupeCenter.x + loupeRadiusPx,
+                                loupeCenter.y + loupeRadiusPx
+                            )
+                        )
+                    }
+                    clipPath(circlePath) {
+                        drawRect(color = Color(0xFF0F172A), topLeft = Offset(loupeX - loupeRadiusPx, loupeY - loupeRadiusPx), size = androidx.compose.ui.geometry.Size(loupeRadiusPx * 2f, loupeRadiusPx * 2f))
+                        drawImage(
+                            image = imageBitmap,
+                            srcOffset = IntOffset(srcX1, srcY1),
+                            srcSize = IntSize(srcX2 - srcX1, srcY2 - srcY1),
+                            dstOffset = IntOffset(dstLeft.roundToInt(), dstTop.roundToInt()),
+                            dstSize = IntSize(dstW.roundToInt().coerceAtLeast(1), dstH.roundToInt().coerceAtLeast(1))
+                        )
+                        // Precision crosshair
+                        val chHalf = loupeRadiusPx * 0.42f
+                        drawLine(Color.Black.copy(alpha = 0.65f), Offset(loupeX - chHalf, loupeY), Offset(loupeX + chHalf, loupeY), strokeWidth = 4.5f)
+                        drawLine(Color.Black.copy(alpha = 0.65f), Offset(loupeX, loupeY - chHalf), Offset(loupeX, loupeY + chHalf), strokeWidth = 4.5f)
+                        drawLine(Color(0xFF2DD4BF), Offset(loupeX - chHalf, loupeY), Offset(loupeX + chHalf, loupeY), strokeWidth = 2.2f)
+                        drawLine(Color(0xFF2DD4BF), Offset(loupeX, loupeY - chHalf), Offset(loupeX, loupeY + chHalf), strokeWidth = 2.2f)
+                        drawCircle(Color(0xFFF59E0B), radius = 3.5f, center = loupeCenter)
+                    }
+                    drawCircle(Color.White, radius = loupeRadiusPx, center = loupeCenter, style = Stroke(width = 3.5f))
+                    drawCircle(Color(0xFF0F4C5C), radius = loupeRadiusPx + 2.5f, center = loupeCenter, style = Stroke(width = 2f))
+
+                    // Label pill inside bottom of loupe
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                        textSize = 24f
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(
+                        CORNER_LABELS[dIdx],
+                        loupeX,
+                        loupeY + loupeRadiusPx - 12f,
+                        paint
+                    )
+                }
+            }
+
+            // Zoom buttons overlay (+, -, Reset)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clickable {
+                            val next = (scale - 0.6f).coerceAtLeast(1f)
+                            scale = next
+                            pan = clampPan(pan, next)
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Remove, contentDescription = "Zoom out", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clickable {
+                            val next = (scale + 0.6f).coerceAtMost(5f)
+                            scale = next
+                            pan = clampPan(pan, next)
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Zoom in", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                }
+                if (scale > 1.05f) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.68f),
+                        modifier = Modifier.clickable {
+                            scale = 1f
+                            pan = Offset.Zero
+                        }
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%.1fx · Reset", scale),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = "Pinch or +/− to zoom · Drag handle for loupe",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
             }
         }
 
@@ -961,7 +1313,11 @@ private fun ManualCornerEditor(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onReset) {
+            TextButton(onClick = {
+                scale = 1f
+                pan = Offset.Zero
+                onReset()
+            }) {
                 Text("Reset")
             }
             OutlinedButton(

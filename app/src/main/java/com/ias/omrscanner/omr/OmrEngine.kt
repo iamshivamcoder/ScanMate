@@ -276,44 +276,29 @@ object OmrEngine {
                     buildTemplateCoords()
                 }
 
-                val rScale = if (isPink) 0.72f else 0.65f
-                val activeQ = expectedQuestionCount.coerceIn(1, OmrTemplate.QUESTION_COUNT)
-                val scoreList = ArrayList<Double>(activeQ * OmrTemplate.OPTIONS_PER_QUESTION)
+                val rScale = if (isPink) 0.68f else 0.60f
+                val validQ = if (usedAutoAlign) {
+                    autoAligned!!.validQuestionCount.coerceIn(1, OmrTemplate.QUESTION_COUNT)
+                } else {
+                    OmrTemplate.QUESTION_COUNT
+                }
                 val allScores = Array(OmrTemplate.QUESTION_COUNT) { DoubleArray(OmrTemplate.OPTIONS_PER_QUESTION) }
 
-                for (q in 0 until OmrTemplate.QUESTION_COUNT) {
+                for (q in 0 until validQ) {
                     val rowCoords = bubbleCoords.getOrNull(q) ?: emptyList()
                     for (opt in 0 until OmrTemplate.OPTIONS_PER_QUESTION) {
                         val coord = rowCoords.getOrNull(opt) ?: continue
-                        val sc = scoreSingleBubble(darkMap, coord.u, coord.v, coord.rU, rScale)
-                        allScores[q][opt] = sc
-                        if (q < activeQ) scoreList.add(sc)
+                        allScores[q][opt] = scoreSingleBubble(darkMap, coord.u, coord.v, coord.rU, rScale)
                     }
                 }
 
-                // Adaptive bimodal threshold adjusted by user sensitivity setting
-                val sorted = scoreList.toDoubleArray().apply { sort() }
-                val p50 = percentile(sorted, 0.50)
-                val p92 = percentile(sorted, 0.92)
-                val sens = settings.sensitivity
-                val baseFloor = (if (isPink) 28.0 else 32.0) + sens.floorOffset
-                val spread = p92 - p50
-                val threshold = if (spread > 18.0) {
-                    p50 + max(baseFloor, sens.spreadFactor * spread)
-                } else {
-                    p50 + max(baseFloor + 10.0, 38.0)
-                }
-
-                val detectedAnswers = ArrayList<List<Int>>(OmrTemplate.QUESTION_COUNT)
-                for (q in 0 until OmrTemplate.QUESTION_COUNT) {
-                    val picks = mutableListOf<Int>()
-                    for (opt in 0 until OmrTemplate.OPTIONS_PER_QUESTION) {
-                        if (allScores[q][opt] >= threshold) {
-                            picks.add(opt)
-                        }
-                    }
-                    detectedAnswers.add(picks)
-                }
+                // Robust bimodal (p35 + p97 + 1D Otsu) + row-contrast classification across ALL mapped physical Qs
+                val (detectedAnswers, threshold) = classifyBubbleScores(
+                    allScores = allScores,
+                    validQuestionCount = validQ,
+                    isPink = isPink,
+                    sensitivity = settings.sensitivity
+                )
 
                 // Booklet code: use auto-detected left-sidebar row if available, else template
                 val bookletCoords = autoAligned?.bookletCoords ?: OmrTemplate.SIDEBAR_BOOKLET_CODE
@@ -380,9 +365,100 @@ object OmrEngine {
     }
 
     /**
-     * Fast re-scoring of an already-warped sheet with manually nudged bubble coordinates
-     * (dx/dy normalized offset, radius scale, sensitivity) so users can fine-tune alignment
-     * right inside the Pre-Grade Preview screen without retaking the photo.
+     * Shared bimodal bubble classifier designed to avoid false positives on blank rows
+     * AND avoid missing marks on lightly attempted sheets (even 10-15% attempted):
+     * - Uses p35 as empty baseline (always unfilled even at 100% attempt rate, since 75% of bubbles are empty)
+     * - Uses p97 as filled peak (captures marks even when only ~12% of questions are attempted)
+     * - Blends with a 1D Otsu valley threshold when the sheet has real filled/empty separation
+     * - Applies a per-row contrast check so uniform shadow noise never fills an entire row,
+     *   while preserving true multi-marked bubbles.
+     */
+    internal fun classifyBubbleScores(
+        allScores: Array<DoubleArray>,
+        validQuestionCount: Int,
+        isPink: Boolean,
+        sensitivity: BubbleSensitivity
+    ): Pair<List<List<Int>>, Double> {
+        val validQ = validQuestionCount.coerceIn(0, OmrTemplate.QUESTION_COUNT)
+        val scoreList = ArrayList<Double>(validQ * OmrTemplate.OPTIONS_PER_QUESTION)
+        for (q in 0 until validQ) {
+            for (opt in 0 until OmrTemplate.OPTIONS_PER_QUESTION) {
+                scoreList.add(allScores[q][opt])
+            }
+        }
+        if (scoreList.isEmpty()) {
+            return List(OmrTemplate.QUESTION_COUNT) { emptyList<Int>() } to 60.0
+        }
+
+        val sorted = scoreList.toDoubleArray().apply { sort() }
+        val p35 = percentile(sorted, 0.35)
+        val p97 = percentile(sorted, 0.97)
+        val baseFloor = (if (isPink) 24.0 else 28.0) + sensitivity.floorOffset
+        val spread = p97 - p35
+
+        val threshold = if (spread > 20.0) {
+            val pctThresh = p35 + max(baseFloor, sensitivity.spreadFactor * spread)
+            val otsu = otsuThreshold(sorted).coerceIn(p35 + baseFloor, p97 - 8.0)
+            // Keep threshold anchored cleanly between empty baseline and filled peak
+            val blended = 0.55 * pctThresh + 0.45 * otsu
+            max(p35 + baseFloor, blended)
+        } else {
+            // Nearly blank sheet: require solidly dark marks above empty baseline
+            p35 + max(baseFloor + 16.0, 44.0)
+        }
+
+        val rowMinContrast = max(10.0, baseFloor * 0.45)
+        val detected = List(OmrTemplate.QUESTION_COUNT) { q ->
+            if (q >= validQ) {
+                emptyList()
+            } else {
+                val row = allScores[q]
+                val rowMin = row.minOrNull() ?: 0.0
+                (0 until OmrTemplate.OPTIONS_PER_QUESTION).filter { opt ->
+                    val sc = row[opt]
+                    val strongAbsolute = sc >= threshold + 22.0
+                    sc >= threshold && (strongAbsolute || (sc - rowMin) >= rowMinContrast)
+                }
+            }
+        }
+        return detected to threshold
+    }
+
+    private fun otsuThreshold(sorted: DoubleArray): Double {
+        if (sorted.isEmpty()) return 60.0
+        val hist = IntArray(256)
+        var totalSum = 0.0
+        for (v in sorted) {
+            val b = v.roundToInt().coerceIn(0, 255)
+            hist[b]++
+            totalSum += b
+        }
+        val n = sorted.size.toDouble()
+        var sumB = 0.0
+        var wB = 0.0
+        var maxVar = -1.0
+        var bestT = 128
+        for (t in 0..255) {
+            wB += hist[t]
+            if (wB == 0.0) continue
+            val wF = n - wB
+            if (wF == 0.0) break
+            sumB += t * hist[t]
+            val mB = sumB / wB
+            val mF = (totalSum - sumB) / wF
+            val diff = mB - mF
+            val between = wB * wF * diff * diff
+            if (between > maxVar) {
+                maxVar = between
+                bestT = t
+            }
+        }
+        return bestT.toDouble()
+    }
+
+    /**
+     * Fast re-scoring of an already-warped sheet with manually nudged/scaled bubble coordinates
+     * and sensitivity right inside the Pre-Grade Preview screen without retaking the photo.
      */
     fun rescoreWarpedSheet(
         warpedBitmap: Bitmap,
@@ -407,32 +483,17 @@ object OmrEngine {
                 Imgproc.cvtColor(bgr, gray, Imgproc.COLOR_BGR2GRAY)
                 normalizeIlluminationToDarkness(gray, darkMap)
             }
-            val rScale = if (isPink) 0.72f else 0.65f
-            val activeQ = activeQuestionCount.coerceIn(1, OmrTemplate.QUESTION_COUNT)
-            val scoreList = ArrayList<Double>(activeQ * OmrTemplate.OPTIONS_PER_QUESTION)
+            val rScale = if (isPink) 0.68f else 0.60f
+            val validQ = activeQuestionCount.coerceIn(1, OmrTemplate.QUESTION_COUNT)
             val allScores = Array(OmrTemplate.QUESTION_COUNT) { DoubleArray(OmrTemplate.OPTIONS_PER_QUESTION) }
-            for (q in 0 until OmrTemplate.QUESTION_COUNT) {
+            for (q in 0 until validQ) {
                 val row = bubbleCoords.getOrNull(q) ?: emptyList()
                 for (opt in 0 until OmrTemplate.OPTIONS_PER_QUESTION) {
                     val coord = row.getOrNull(opt) ?: continue
-                    val sc = scoreSingleBubble(darkMap, coord.u, coord.v, coord.rU, rScale)
-                    allScores[q][opt] = sc
-                    if (q < activeQ) scoreList.add(sc)
+                    allScores[q][opt] = scoreSingleBubble(darkMap, coord.u, coord.v, coord.rU, rScale)
                 }
             }
-            val sorted = scoreList.toDoubleArray().apply { sort() }
-            val p50 = percentile(sorted, 0.50)
-            val p92 = percentile(sorted, 0.92)
-            val baseFloor = (if (isPink) 28.0 else 32.0) + sensitivity.floorOffset
-            val spread = p92 - p50
-            val threshold = if (spread > 18.0) {
-                p50 + max(baseFloor, sensitivity.spreadFactor * spread)
-            } else {
-                p50 + max(baseFloor + 10.0, 38.0)
-            }
-            return List(OmrTemplate.QUESTION_COUNT) { q ->
-                (0 until OmrTemplate.OPTIONS_PER_QUESTION).filter { allScores[q][it] >= threshold }
-            }
+            return classifyBubbleScores(allScores, validQ, isPink, sensitivity).first
         } finally {
             rgba.release()
             bgr.release()
@@ -453,7 +514,8 @@ object OmrEngine {
         val coords: List<List<BubbleCoord>>,
         val bookletCoords: List<Pair<String, BubbleCoord>>?,
         val blocksFound: Int,
-        val rowsPerBlock: Int
+        val rowsPerBlock: Int,
+        val validQuestionCount: Int
     )
 
     private data class CirclePt(val x: Float, val y: Float, val r: Float)
@@ -632,9 +694,7 @@ object OmrEngine {
                 }
             }
 
-            val allCoords = MutableList(OmrTemplate.QUESTION_COUNT) {
-                List(optionsPerQuestion) { BubbleCoord(0.5f, 0.5f, (medR / w)) }
-            }
+            val allCoords = MutableList<List<BubbleCoord>>(OmrTemplate.QUESTION_COUNT) { emptyList() }
 
             var qWriteIdx = 0
             for (bi in chosenBlocks.indices) {
@@ -713,7 +773,8 @@ object OmrEngine {
                 coords = allCoords,
                 bookletCoords = bookletCoords,
                 blocksFound = blockCount,
-                rowsPerBlock = rowsPerBlock
+                rowsPerBlock = rowsPerBlock,
+                validQuestionCount = qWriteIdx
             )
         } finally {
             blur.release()

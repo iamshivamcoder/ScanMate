@@ -152,7 +152,8 @@ fun AnalyticsScreen(viewModel: OmrViewModel) {
                 val missedCountByQ = mutableMapOf<Int, Int>()
 
                 filtered.forEach { rec ->
-                    val key = keys.firstOrNull { it.id == rec.answerKeyId } ?: return@forEach
+                    val rawKey = keys.firstOrNull { it.id == rec.answerKeyId } ?: return@forEach
+                    val key = OmrGrader.effectiveKeyForRecord(rawKey, rec) ?: return@forEach
                     val decoded = OmrGrader.decodeDetectedAnswers(rec.detectedAnswersJson)
                     val g = OmrGrader.grade(decoded, key)
                     g.results.forEach { qr ->

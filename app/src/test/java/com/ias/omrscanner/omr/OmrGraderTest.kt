@@ -177,4 +177,109 @@ class OmrGraderTest {
         assertEquals(28, cal.get(java.util.Calendar.DAY_OF_MONTH))
         assertEquals(14, cal.get(java.util.Calendar.HOUR_OF_DAY))
     }
+
+    @Test
+    fun copyWithKeyIncludesMarkedAndExpectedOptions() {
+        val items = listOf(
+            com.ias.omrscanner.data.QuestionResult(3, listOf(1), "A", QuestionOutcome.WRONG, -0.67),
+            com.ias.omrscanner.data.QuestionResult(7, emptyList(), "D", QuestionOutcome.BLANK, 0.0),
+            com.ias.omrscanner.data.QuestionResult(12, listOf(0, 2), "A", QuestionOutcome.MULTI_MARKED, -0.67)
+        )
+        val text = OmrGrader.formatFilteredQuestionsForCopy("Wrong", "UPSC GS1", "Mock 4", items)
+        assertTrue(text.contains("Wrong (3) — UPSC GS1 · Mock 4"))
+        assertTrue(text.contains("Q3: Marked B | Key A"))
+        assertTrue(text.contains("Q7: Marked — | Key D"))
+        assertTrue(text.contains("Q12: Marked A,C | Key A"))
+    }
+
+    @Test
+    fun effectiveKeyAndDeduplicationAndNoKeyCountWork() {
+        val savedKey = AnswerKey(
+            id = 5L,
+            name = "Old GS1 Key",
+            examMode = com.ias.omrscanner.data.ExamMode.UPSC_GS1,
+            questionCount = 100,
+            correctMarks = 2.0,
+            wrongMarks = -0.6667,
+            answers = List(160) { if (it < 98) "A" else "" }
+        )
+        val bpscRecord = com.ias.omrscanner.data.ScanRecord(
+            answerKeyId = 5L,
+            answerKeyName = "Old GS1 Key",
+            examMode = com.ias.omrscanner.data.ExamMode.BPSC_PRE,
+            paperType = com.ias.omrscanner.data.PaperType.PYQ,
+            rollNumber = "",
+            subjectCode = "",
+            bookletCode = "",
+            questionCount = 150,
+            correctCount = 90,
+            wrongCount = 8,
+            blankCount = 0,
+            multiMarkedCount = 0,
+            totalMarks = 87.33,
+            maxMarks = 150.0,
+            accuracyPercent = 91.8,
+            detectedAnswersJson = "[]",
+            warpedImagePath = "",
+            annotatedImagePath = "",
+            isPinkSheet = true
+        )
+        val effective = OmrGrader.effectiveKeyForRecord(savedKey, bpscRecord)!!
+        assertEquals(150, effective.questionCount)
+        assertEquals(1.0, effective.correctMarks, 0.0001)
+        assertEquals(-(1.0 / 3.0), effective.wrongMarks, 0.0001)
+        assertEquals(com.ias.omrscanner.data.PaperType.PYQ, effective.paperType)
+
+        // Duplicate option indices [0, 0] must count as single CORRECT, not MULTI_MARKED
+        val detected = MutableList(160) { emptyList<Int>() }
+        detected[0] = listOf(0, 0)
+        val summary = OmrGrader.grade(detected, savedKey)
+        assertEquals(1, summary.correctCount)
+        assertEquals(0, summary.multiMarkedCount)
+        assertEquals(2, summary.noKeyCount) // Q99 and Q100 blank in key
+    }
+
+    @Test
+    fun parseBulkAnswerKeyStripsHeadersAndParsesSpacePairs() {
+        val headerWithStream = "ANSWER KEY BPSC SET C\nABCDABCD"
+        val p1 = com.ias.omrscanner.ui.OmrViewModel.parseBulkAnswerKey(headerWithStream)
+        assertEquals(8, p1.size)
+        assertEquals(0 to "A", p1[0])
+        assertEquals(1 to "B", p1[1])
+
+        val spacePairs = "1 A  2 B  3 C  4 D"
+        val p2 = com.ias.omrscanner.ui.OmrViewModel.parseBulkAnswerKey(spacePairs)
+        assertEquals(4, p2.size)
+        assertEquals(3 to "D", p2[3])
+
+        val punctPairs = "1:A, 2.B, 3)C, 4-D, 2:C"
+        val p3 = com.ias.omrscanner.ui.OmrViewModel.parseBulkAnswerKey(punctPairs)
+        assertEquals(4, p3.size)
+        assertEquals(1 to "C", p3[1]) // later duplicate wins cleanly
+    }
+
+    @Test
+    fun classifyBubbleScoresHandlesLowAttemptAndBlankAndMultiRows() {
+        // 100Q sheet with ONLY 10 attempted (10% attempt rate — old p50/p92 missed this!)
+        val scores = Array(OmrTemplate.QUESTION_COUNT) { DoubleArray(4) { 12.0 } }
+        for (q in 0 until 10) scores[q][q % 4] = 115.0
+        // Q15 has true multi-mark (2 filled bubbles)
+        scores[15][1] = 118.0
+        scores[15][3] = 112.0
+        // Q20 has uniform slight shadow noise across all 4 empty options
+        scores[20] = doubleArrayOf(58.0, 57.0, 59.0, 56.0)
+
+        val (detected, _) = OmrEngine.classifyBubbleScores(
+            allScores = scores,
+            validQuestionCount = 100,
+            isPink = true,
+            sensitivity = com.ias.omrscanner.data.BubbleSensitivity.BALANCED
+        )
+        assertEquals(listOf(0), detected[0])
+        assertEquals(listOf(1), detected[1])
+        assertEquals(listOf(1, 3), detected[15]) // true multi-mark preserved
+        assertEquals(emptyList<Int>(), detected[20]) // uniform shadow suppressed
+        val attempted = detected.take(100).count { it.isNotEmpty() }
+        assertEquals(11, attempted)
+    }
 }

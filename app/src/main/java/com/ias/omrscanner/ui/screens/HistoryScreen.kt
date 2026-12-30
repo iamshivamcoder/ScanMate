@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -74,6 +77,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class HistorySort(val label: String) {
+    NEWEST("Newest First"),
+    OLDEST("Oldest First"),
+    HIGHEST_SCORE("Highest Score"),
+    LOWEST_SCORE("Lowest Score"),
+    NAME_AZ("Name (A–Z)")
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HistoryScreen(
@@ -84,12 +95,14 @@ fun HistoryScreen(
     val scans by viewModel.scans.collectAsState()
     var query by remember { mutableStateOf("") }
     var modeFilter by remember { mutableStateOf<ExamMode?>(null) }
+    var sortOrder by remember { mutableStateOf(HistorySort.NEWEST) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var deleteConfirm by remember { mutableStateOf<ScanRecord?>(null) }
     var editingRecord by remember { mutableStateOf<ScanRecord?>(null) }
 
-    val filtered = remember(scans, query, modeFilter) {
+    val filtered = remember(scans, query, modeFilter, sortOrder) {
         val q = query.trim().lowercase()
-        scans.filter { r ->
+        val matching = scans.filter { r ->
             val modeOk = modeFilter == null || r.examMode == modeFilter
             val queryOk = q.isEmpty() ||
                 r.scanName.lowercase().contains(q) ||
@@ -100,6 +113,13 @@ fun HistoryScreen(
                 r.examMode.shortName.lowercase().contains(q)
             modeOk && queryOk
         }
+        when (sortOrder) {
+            HistorySort.NEWEST -> matching.sortedByDescending { it.scannedAt }
+            HistorySort.OLDEST -> matching.sortedBy { it.scannedAt }
+            HistorySort.HIGHEST_SCORE -> matching.sortedByDescending { it.totalMarks }
+            HistorySort.LOWEST_SCORE -> matching.sortedBy { it.totalMarks }
+            HistorySort.NAME_AZ -> matching.sortedBy { it.displayTitle.lowercase() }
+        }
     }
 
     val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.US) }
@@ -109,6 +129,36 @@ fun HistoryScreen(
             TopAppBar(
                 title = { Text("Scan History", style = MaterialTheme.typography.headlineSmall) },
                 actions = {
+                    if (scans.size > 1) {
+                        Box {
+                            IconButton(onClick = { showSortMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                    contentDescription = "Sort scans",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false }
+                            ) {
+                                HistorySort.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (option == sortOrder) "✓ ${option.label}" else option.label,
+                                                fontWeight = if (option == sortOrder) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            sortOrder = option
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     IconButton(onClick = onOpenPdfReports) {
                         Icon(
                             imageVector = Icons.Rounded.FolderOpen,

@@ -1,9 +1,11 @@
 package com.ias.omrscanner.omr
 
 import com.ias.omrscanner.data.AnswerKey
+import com.ias.omrscanner.data.ExamMode
 import com.ias.omrscanner.data.GradingSummary
 import com.ias.omrscanner.data.QuestionOutcome
 import com.ias.omrscanner.data.QuestionResult
+import com.ias.omrscanner.data.ScanRecord
 
 object OmrGrader {
 
@@ -13,6 +15,7 @@ object OmrGrader {
         var wrong = 0
         var blank = 0
         var multi = 0
+        var noKey = 0
         var totalMarks = 0.0
         var positiveMarks = 0.0
         var negativeDeducted = 0.0
@@ -22,9 +25,14 @@ object OmrGrader {
 
         for (i in 0 until activeCount) {
             val expected = key.answers.getOrNull(i)?.uppercase()?.trim().orEmpty()
-            val detected = detectedAnswers.getOrNull(i).orEmpty().sorted()
+            // Deduplicate indices so duplicate readings never falsely trigger MULTI_MARKED
+            val detected = detectedAnswers.getOrNull(i).orEmpty()
+                .filter { it in 0 until OmrTemplate.OPTIONS_PER_QUESTION }
+                .distinct()
+                .sorted()
 
             if (expected !in OmrTemplate.OPTION_LABELS) {
+                noKey++
                 results.add(
                     QuestionResult(
                         questionNumber = i + 1,
@@ -98,8 +106,54 @@ object OmrGrader {
             accuracyPercent = accuracy,
             positiveMarks = positiveMarks,
             negativeMarksDeducted = negativeDeducted,
+            noKeyCount = noKey,
             results = results
         )
+    }
+
+    /**
+     * Builds the effective grading key for a saved ScanRecord so History, PDF export,
+     * and Analytics ALWAYS respect the Exam Mode, Paper Type, Question Count, and
+     * official marking scheme recorded when the scan was evaluated (even if the saved
+     * AnswerKey in SQLite originally belonged to a different exam mode).
+     */
+    fun effectiveKeyForRecord(existingKey: AnswerKey?, record: ScanRecord): AnswerKey? {
+        val base = existingKey ?: return null
+        val mode = record.examMode
+        return if (mode != ExamMode.CUSTOM_160) {
+            base.copy(
+                examMode = mode,
+                paperType = record.paperType,
+                questionCount = mode.questionCount,
+                correctMarks = mode.correctMarks,
+                wrongMarks = mode.wrongMarks,
+                blankMarks = mode.blankMarks
+            )
+        } else {
+            base.copy(
+                examMode = mode,
+                paperType = record.paperType,
+                questionCount = record.questionCount.coerceIn(1, OmrTemplate.QUESTION_COUNT)
+            )
+        }
+    }
+
+    fun formatFilteredQuestionsForCopy(
+        filterLabel: String,
+        examShortName: String,
+        testTitle: String,
+        items: List<QuestionResult>
+    ): String {
+        val headerTitle = if (testTitle.isNotBlank()) "$examShortName · $testTitle" else examShortName
+        val sb = StringBuilder()
+        sb.append("$filterLabel (${items.size}) — $headerTitle\n")
+        items.forEachIndexed { idx, qr ->
+            if (idx > 0) sb.append('\n')
+            val marked = formatOptionLabels(qr.detectedOptions)
+            val expected = qr.expectedOption.ifBlank { "—" }
+            sb.append("Q${qr.questionNumber}: Marked $marked | Key $expected")
+        }
+        return sb.toString()
     }
 
     fun encodeDetectedAnswers(detectedAnswers: List<List<Int>>): String {
@@ -107,7 +161,10 @@ object OmrGrader {
         sb.append('[')
         for (i in 0 until OmrTemplate.QUESTION_COUNT) {
             if (i > 0) sb.append(',')
-            val opts = detectedAnswers.getOrNull(i).orEmpty().sorted()
+            val opts = detectedAnswers.getOrNull(i).orEmpty()
+                .filter { it in 0 until OmrTemplate.OPTIONS_PER_QUESTION }
+                .distinct()
+                .sorted()
             val label = opts.joinToString("") { idx ->
                 OmrTemplate.OPTION_LABELS.getOrNull(idx).orEmpty()
             }
@@ -125,7 +182,7 @@ object OmrGrader {
             val indices = token.uppercase().mapNotNull { ch ->
                 val idx = OmrTemplate.OPTION_LABELS.indexOf(ch.toString())
                 if (idx >= 0) idx else null
-            }
+            }.distinct().sorted()
             result.add(indices)
         }
         return result
@@ -164,5 +221,5 @@ object OmrGrader {
 
     fun formatOptionLabels(indices: List<Int>): String =
         if (indices.isEmpty()) "—"
-        else indices.sorted().joinToString(",") { OmrTemplate.OPTION_LABELS.getOrNull(it).orEmpty() }
+        else indices.distinct().sorted().joinToString(",") { OmrTemplate.OPTION_LABELS.getOrNull(it).orEmpty() }
 }

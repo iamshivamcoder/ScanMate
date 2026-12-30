@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,13 +28,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -80,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ias.omrscanner.data.ExamMode
+import com.ias.omrscanner.data.PaperType
 import com.ias.omrscanner.data.QuestionOutcome
 import com.ias.omrscanner.data.QuestionResult
 import com.ias.omrscanner.omr.OmrGrader
@@ -103,7 +108,8 @@ private enum class ResultFilter(val label: String) {
     CORRECT("Correct"),
     WRONG("Wrong"),
     BLANK("Blank"),
-    MULTI("Multi")
+    MULTI("Multi"),
+    NO_KEY("No Key")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -278,15 +284,25 @@ fun ResultScreen(
                             Text(
                                 text = String.format(
                                     Locale.US,
-                                    "%s · %.1f max · %.1f%% acc · +%.2f / −%.2f pen",
+                                    "%s · Attempted %d/%d · %.1f max · %.1f%% acc",
                                     g.paperType.shortLabel,
+                                    g.attemptedCount,
+                                    g.questionCount,
                                     g.maxMarks,
-                                    g.accuracyPercent,
+                                    g.accuracyPercent
+                                ),
+                                color = Color.White.copy(alpha = 0.88f),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "+%.2f / −%.2f pen",
                                     g.positiveMarks,
                                     g.negativeMarksDeducted
-                                ),
-                                color = Color.White.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.labelMedium
+                                ) + (if (g.noKeyCount > 0) " · ${g.noKeyCount} No Key" else ""),
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontSize = 11.sp
                             )
                             g.marksToQualify?.takeIf { it > 0.0 }?.let { gap ->
                                 Text(
@@ -359,7 +375,7 @@ fun ResultScreen(
                 }
             }
 
-            // Live Exam Mode / Marking Scheme switcher (re-grades instantly!)
+            // Live Exam Mode + PYQ/Mock switcher (re-grades instantly!)
             if (current.savedRecordId == null) {
                 Row(
                     modifier = Modifier
@@ -369,6 +385,13 @@ fun ResultScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    PaperType.entries.forEach { pt ->
+                        FilterChip(
+                            selected = g.paperType == pt,
+                            onClick = { viewModel.regradeActiveWithPaperType(pt) },
+                            label = { Text(pt.shortLabel, fontWeight = FontWeight.SemiBold) }
+                        )
+                    }
                     ExamMode.entries.forEach { mode ->
                         FilterChip(
                             selected = g.examMode == mode,
@@ -501,12 +524,15 @@ fun ResultScreen(
                             ResultFilter.WRONG -> g.wrongCount
                             ResultFilter.BLANK -> g.blankCount
                             ResultFilter.MULTI -> g.multiMarkedCount
+                            ResultFilter.NO_KEY -> g.noKeyCount
                         }
-                        FilterChip(
-                            selected = filter == f,
-                            onClick = { filter = f },
-                            label = { Text("${f.label} ($count)") }
-                        )
+                        if (f != ResultFilter.NO_KEY || count > 0) {
+                            FilterChip(
+                                selected = filter == f,
+                                onClick = { filter = f },
+                                label = { Text("${f.label} ($count)") }
+                            )
+                        }
                     }
                 }
 
@@ -517,11 +543,12 @@ fun ResultScreen(
                         ResultFilter.WRONG -> qr.outcome == QuestionOutcome.WRONG
                         ResultFilter.BLANK -> qr.outcome == QuestionOutcome.BLANK
                         ResultFilter.MULTI -> qr.outcome == QuestionOutcome.MULTI_MARKED
+                        ResultFilter.NO_KEY -> qr.outcome == QuestionOutcome.NO_KEY
                     }
                 }
 
-                // Copy filtered question numbers bar
-                if (filtered.isNotEmpty()) {
+                // Copy filtered questions (with Marked + Key!) + optional Reset Overrides
+                if (filtered.isNotEmpty() || current.overrideCount > 0) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -530,37 +557,74 @@ fun ResultScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${filter.label}: ${filtered.size} question${if (filtered.size == 1) "" else "s"}",
+                            text = "${filter.label}: ${filtered.size} Q",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.clickable {
-                                val numbers = filtered.joinToString(", ") { it.questionNumber.toString() }
-                                clipboard.setText(AnnotatedString(numbers))
-                                val preview = if (numbers.length > 36) numbers.take(36) + "…" else numbers
-                                viewModel.showMessage("Copied ${filtered.size} ${filter.label} Q#: $preview")
-                            }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy question numbers",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = "Copy ${filter.label} Q#",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            if (current.savedRecordId == null && current.overrideCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.clickable { viewModel.resetOverrides() }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Undo,
+                                            contentDescription = "Reset overrides",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "Reset (${current.overrideCount})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                            if (filtered.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.clickable {
+                                        val formatted = OmrGrader.formatFilteredQuestionsForCopy(
+                                            filterLabel = filter.label,
+                                            examShortName = g.examMode.shortName,
+                                            testTitle = current.scanName.ifBlank { current.selectedKey.name },
+                                            items = filtered
+                                        )
+                                        clipboard.setText(AnnotatedString(formatted))
+                                        viewModel.showMessage("Copied ${filtered.size} ${filter.label} questions with marked & key.")
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy filtered questions with marked and key",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "Copy w/ Key",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -704,10 +768,22 @@ private fun ZoomableSheetViewer(
             .background(Color(0xFF1E293B))
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
             .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.2f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.6f
+                        }
+                    }
+                )
+            }
+            .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    val newScale = (scale * zoom).coerceIn(1f, 4.5f)
+                    val newScale = (scale * zoom).coerceIn(1f, 5f)
                     scale = newScale
-                    offset = if (newScale == 1f) Offset.Zero else offset + pan
+                    offset = if (newScale <= 1.01f) Offset.Zero else offset + pan
                 }
             },
         contentAlignment = Alignment.Center
@@ -727,24 +803,55 @@ private fun ZoomableSheetViewer(
                     translationY = offset.y
                 )
         )
-        if (scale > 1.05f) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color.Black.copy(alpha = 0.6f),
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.62f),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
+                    .size(30.dp)
                     .clickable {
+                        val next = (scale - 0.6f).coerceAtLeast(1f)
+                        scale = next
+                        if (next <= 1.01f) offset = Offset.Zero
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Remove, contentDescription = "Zoom out", tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier
+                    .size(30.dp)
+                    .clickable { scale = (scale + 0.6f).coerceAtMost(5f) }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Zoom in", tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (scale > 1.05f) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier.clickable {
                         scale = 1f
                         offset = Offset.Zero
                     }
-            ) {
-                Text(
-                    text = "Reset Zoom",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "%.1fx · Reset", scale),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
     }

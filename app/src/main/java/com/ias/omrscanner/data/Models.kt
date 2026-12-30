@@ -48,6 +48,7 @@ data class GradingSummary(
     val accuracyPercent: Double,
     val positiveMarks: Double = 0.0,
     val negativeMarksDeducted: Double = 0.0,
+    val noKeyCount: Int = 0,
     val results: List<QuestionResult>
 ) {
     val attemptedCount: Int get() = correctCount + wrongCount + multiMarkedCount

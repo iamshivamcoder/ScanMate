@@ -77,6 +77,7 @@ data class ActiveResultSession(
     val annotatedBitmap: Bitmap?,
     val bubbleCoords: List<List<BubbleCoord>>? = null,
     val detectedAnswers: List<List<Int>>,
+    val initialDetectedAnswers: List<List<Int>>? = null,
     val rollNumber: String,
     val subjectCode: String,
     val bookletCode: String,
@@ -89,7 +90,15 @@ data class ActiveResultSession(
     val savedWarpedPath: String = "",
     val savedAnnotatedPath: String = "",
     val scannedAt: Long = System.currentTimeMillis()
-)
+) {
+    val overrideCount: Int
+        get() {
+            val init = initialDetectedAnswers ?: return 0
+            return (0 until grading.questionCount).count { q ->
+                init.getOrNull(q).orEmpty().sorted() != detectedAnswers.getOrNull(q).orEmpty().sorted()
+            }
+        }
+}
 
 class OmrViewModel(application: Application) : AndroidViewModel(application) {
     private val db = OmrDatabase(application)
@@ -246,7 +255,6 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun runScanInternal(bitmap: Bitmap, onPreviewReady: () -> Unit) {
         val currentSettings = _settings.value
-        val activeQ = _activeExamMode.value.questionCount
 
         viewModelScope.launch {
             val keptSource = withContext(Dispatchers.Default) { downscaleForCornerPreview(bitmap) }
@@ -254,7 +262,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 OmrEngine.scanSheet(
                     sourceBitmap = bitmap,
                     settings = currentSettings,
-                    expectedQuestionCount = activeQ
+                    expectedQuestionCount = OmrTemplate.QUESTION_COUNT
                 )
             }
             when (result) {
@@ -313,7 +321,6 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         if (_isScanning.value) return
         _isScanning.value = true
         val currentSettings = _settings.value.copy(sensitivity = current.sensitivity)
-        val activeQ = _activeExamMode.value.questionCount
 
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
@@ -321,7 +328,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                     sourceBitmap = src,
                     cornersNorm = cornersNorm,
                     settings = currentSettings,
-                    expectedQuestionCount = activeQ
+                    expectedQuestionCount = OmrTemplate.QUESTION_COUNT
                 )
             }
             when (result) {
@@ -451,6 +458,73 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Rotates the original source image 90 degrees CW/CCW and re-runs border & auto-align detection
+     * while preserving user's test name and test date.
+     */
+    fun rotatePendingSource90(clockwise: Boolean = true) {
+        val current = _pendingPreview.value ?: return
+        val src = current.sourceBitmap ?: return
+        if (_isScanning.value) return
+        _isScanning.value = true
+        val currentSettings = _settings.value.copy(sensitivity = current.sensitivity)
+        viewModelScope.launch {
+            val rotated = withContext(Dispatchers.Default) {
+                val matrix = android.graphics.Matrix().apply {
+                    postRotate(if (clockwise) 90f else -90f)
+                }
+                Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            }
+            val result = withContext(Dispatchers.Default) {
+                OmrEngine.scanSheet(
+                    sourceBitmap = rotated,
+                    settings = currentSettings,
+                    expectedQuestionCount = OmrTemplate.QUESTION_COUNT
+                )
+            }
+            when (result) {
+                is OmrScanResult.Failure -> _message.value = result.message
+                is OmrScanResult.Success -> {
+                    val out = result.output
+                    val physicalTotal = (out.autoBlocksFound * out.physicalRowsPerBlock)
+                        .takeIf { it > 0 } ?: OmrTemplate.QUESTION_COUNT
+                    val previewOverlay = withContext(Dispatchers.Default) {
+                        OmrAnnotator.renderPreviewOverlay(
+                            warpedBitmap = out.warpedBitmap,
+                            bubbleCoords = out.bubbleCoords,
+                            detectedAnswers = out.detectedAnswers,
+                            activeQuestionCount = minOf(OmrTemplate.QUESTION_COUNT, physicalTotal)
+                        )
+                    }
+                    _pendingPreview.value = current.copy(
+                        sourceBitmap = rotated,
+                        warpedBitmap = out.warpedBitmap,
+                        previewOverlayBitmap = previewOverlay,
+                        autoBubbleCoords = if (out.alignmentMode == "AUTO") out.bubbleCoords else null,
+                        activeBubbleCoords = out.bubbleCoords,
+                        detectedAnswers = out.detectedAnswers,
+                        detectedBookletCode = out.detectedBookletCode,
+                        detectedRollNumber = out.detectedRollNumber,
+                        detectedSubjectCode = out.detectedSubjectCode,
+                        topBoxVisible = out.topBoxVisible,
+                        isPinkSheet = out.isPinkSheet,
+                        alignmentMode = out.alignmentMode,
+                        autoBlocksFound = out.autoBlocksFound,
+                        physicalRowsPerBlock = out.physicalRowsPerBlock,
+                        borderDetected = out.borderDetected,
+                        quadCornersNorm = out.quadCornersNorm,
+                        nudgeU = 0f,
+                        nudgeV = 0f,
+                        scaleU = 1f,
+                        scaleV = 1f
+                    )
+                    _message.value = if (out.borderDetected) "Rotated 90° · Border detected" else "Rotated 90° · Full image loaded"
+                }
+            }
+            _isScanning.value = false
+        }
+    }
+
     fun evaluatePendingWithSavedKey(
         key: AnswerKey,
         examMode: ExamMode = _activeExamMode.value,
@@ -498,7 +572,17 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         parsed.forEach { (idx, opt) ->
             if (idx in 0 until OmrTemplate.QUESTION_COUNT) answers[idx] = opt
         }
-        val qCount = maxOf(examMode.questionCount, (parsed.maxOf { it.first } + 1).coerceAtMost(OmrTemplate.QUESTION_COUNT))
+        // Keep official exam mode question count strict so extra pasted answers never inflate maxMarks!
+        val qCount = if (examMode != ExamMode.CUSTOM_160) {
+            examMode.questionCount
+        } else {
+            (parsed.maxOf { it.first } + 1).coerceIn(1, OmrTemplate.QUESTION_COUNT)
+        }
+        if (examMode != ExamMode.CUSTOM_160 && parsed.any { it.first >= examMode.questionCount }) {
+            _message.value = "Note: extra answers past Q${examMode.questionCount} were ignored for ${examMode.shortName}."
+        }
+        _activeExamMode.value = examMode
+        _activePaperType.value = paperType
         val draftKey = AnswerKey(
             id = 0L,
             name = name.trim().ifEmpty { "${examMode.shortName} ${paperType.shortLabel}" },
@@ -529,12 +613,12 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
     private fun finalizeEvaluation(preview: PendingPreviewSession, key: AnswerKey, onResultReady: () -> Unit) {
         viewModelScope.launch(Dispatchers.Default) {
             val grading = OmrGrader.grade(preview.detectedAnswers, key)
-            val coordsForAnnot = if (preview.alignmentMode == "AUTO") preview.activeBubbleCoords else null
+            // Always pass preview.activeBubbleCoords so manual Template nudges & scales render accurately on Result!
             val annotated = OmrAnnotator.renderAnnotated(
                 warpedBitmap = preview.warpedBitmap,
                 grading = grading,
                 detectedBookletCode = preview.detectedBookletCode,
-                bubbleCoords = coordsForAnnot
+                bubbleCoords = preview.activeBubbleCoords
             )
             _activeResult.value = ActiveResultSession(
                 savedRecordId = null,
@@ -543,6 +627,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 annotatedBitmap = annotated,
                 bubbleCoords = preview.activeBubbleCoords,
                 detectedAnswers = preview.detectedAnswers,
+                initialDetectedAnswers = preview.detectedAnswers.map { it.toList() },
                 rollNumber = preview.detectedRollNumber,
                 subjectCode = preview.detectedSubjectCode,
                 bookletCode = preview.detectedBookletCode,
@@ -559,15 +644,15 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Improvement #3: Tap any question row in ResultScreen to manually override a misread bubble,
-     * recalculating score, accuracy, CSAT Pass/Fail, and annotated overlay live!
+     * Tap any question row in ResultScreen to manually override a misread bubble,
+     * recalculating score, accuracy, CSAT Pass/Fail, and annotated overlay live.
      */
     fun overrideDetectedAnswer(questionNumber: Int, newOptions: List<Int>) {
         val current = _activeResult.value ?: return
         val qIdx = questionNumber - 1
         if (qIdx !in 0 until OmrTemplate.QUESTION_COUNT) return
         val mutable = current.detectedAnswers.toMutableList()
-        mutable[qIdx] = newOptions.sorted()
+        mutable[qIdx] = newOptions.distinct().sorted()
 
         viewModelScope.launch(Dispatchers.Default) {
             val grading = OmrGrader.grade(mutable, current.selectedKey)
@@ -587,20 +672,44 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resetOverrides() {
+        val current = _activeResult.value ?: return
+        val initial = current.initialDetectedAnswers ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            val grading = OmrGrader.grade(initial, current.selectedKey)
+            val annotated = current.warpedBitmap?.let {
+                OmrAnnotator.renderAnnotated(
+                    warpedBitmap = it,
+                    grading = grading,
+                    detectedBookletCode = current.bookletCode,
+                    bubbleCoords = current.bubbleCoords
+                )
+            }
+            _activeResult.value = current.copy(
+                detectedAnswers = initial.map { it.toList() },
+                grading = grading,
+                annotatedBitmap = annotated
+            )
+            _message.value = "Manual overrides reset."
+        }
+    }
+
     fun regradeActiveSession(newKey: AnswerKey) {
         val current = _activeResult.value ?: return
-        val mode = _activeExamMode.value
+        // Preserve the active scan's Exam Mode & Paper Type instead of stale global state
+        val mode = current.grading.examMode
+        val paperType = current.grading.paperType
         val effective = if (mode != ExamMode.CUSTOM_160) {
             newKey.copy(
                 examMode = mode,
-                paperType = _activePaperType.value,
+                paperType = paperType,
                 questionCount = mode.questionCount,
                 correctMarks = mode.correctMarks,
                 wrongMarks = mode.wrongMarks,
                 blankMarks = mode.blankMarks
             )
         } else {
-            newKey
+            newKey.copy(examMode = mode, paperType = paperType)
         }
         viewModelScope.launch(Dispatchers.Default) {
             val grading = OmrGrader.grade(current.detectedAnswers, effective)
@@ -623,6 +732,7 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
     fun regradeActiveWithExamMode(mode: ExamMode) {
         val current = _activeResult.value ?: return
         _activeExamMode.value = mode
+        val origKey = _answerKeys.value.firstOrNull { it.id == current.selectedKey.id }
         val updatedKey = if (mode != ExamMode.CUSTOM_160) {
             current.selectedKey.copy(
                 examMode = mode,
@@ -632,7 +742,13 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 blankMarks = mode.blankMarks
             )
         } else {
-            current.selectedKey.copy(examMode = mode)
+            current.selectedKey.copy(
+                examMode = mode,
+                questionCount = origKey?.questionCount ?: ExamMode.CUSTOM_160.questionCount,
+                correctMarks = origKey?.correctMarks ?: ExamMode.CUSTOM_160.correctMarks,
+                wrongMarks = origKey?.wrongMarks ?: ExamMode.CUSTOM_160.wrongMarks,
+                blankMarks = origKey?.blankMarks ?: ExamMode.CUSTOM_160.blankMarks
+            )
         }
         viewModelScope.launch(Dispatchers.Default) {
             val grading = OmrGrader.grade(current.detectedAnswers, updatedKey)
@@ -648,6 +764,19 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
                 selectedKey = updatedKey,
                 grading = grading,
                 annotatedBitmap = annotated
+            )
+        }
+    }
+
+    fun regradeActiveWithPaperType(paperType: PaperType) {
+        val current = _activeResult.value ?: return
+        _activePaperType.value = paperType
+        val updatedKey = current.selectedKey.copy(paperType = paperType)
+        viewModelScope.launch(Dispatchers.Default) {
+            val grading = OmrGrader.grade(current.detectedAnswers, updatedKey)
+            _activeResult.value = current.copy(
+                selectedKey = updatedKey,
+                grading = grading
             )
         }
     }
@@ -739,7 +868,8 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
     fun exportRecordPdf(record: ScanRecord, shareAfter: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             val decoded = OmrGrader.decodeDetectedAnswers(record.detectedAnswersJson)
-            val key = _answerKeys.value.firstOrNull { it.id == record.answerKeyId }
+            val rawKey = _answerKeys.value.firstOrNull { it.id == record.answerKeyId }
+            val key = OmrGrader.effectiveKeyForRecord(rawKey, record)
             val grading = if (key != null) {
                 OmrGrader.grade(decoded, key)
             } else {
@@ -835,7 +965,8 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
     fun openSavedScan(record: ScanRecord, onReady: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val decoded = OmrGrader.decodeDetectedAnswers(record.detectedAnswersJson)
-            val existingKey = _answerKeys.value.firstOrNull { it.id == record.answerKeyId }
+            val rawKey = _answerKeys.value.firstOrNull { it.id == record.answerKeyId }
+            val existingKey = OmrGrader.effectiveKeyForRecord(rawKey, record)
             // Preserve the saved snapshot stats if the original Answer Key was deleted!
             val grading = if (existingKey != null) {
                 OmrGrader.grade(decoded, existingKey)
@@ -1130,16 +1261,38 @@ class OmrViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         fun parseBulkAnswerKey(input: String): List<Pair<Int, String>> {
-            val pairRegex = Regex("(\\d{1,3})\\s*[:.\\-)]\\s*([A-Da-d])")
-            val pairMatches = pairRegex.findAll(input).toList()
-            if (pairMatches.isNotEmpty()) {
-                return pairMatches.mapNotNull { m ->
-                    val q = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+            val punctRegex = Regex("(\\d{1,3})\\s*[:.\\-)]\\s*([A-Da-d])\\b")
+            val punctMatches = punctRegex.findAll(input).toList()
+            if (punctMatches.isNotEmpty()) {
+                val map = linkedMapOf<Int, String>()
+                punctMatches.forEach { m ->
+                    val q = m.groupValues[1].toIntOrNull() ?: return@forEach
                     val opt = m.groupValues[2].uppercase()
-                    if (q in 1..OmrTemplate.QUESTION_COUNT) (q - 1) to opt else null
+                    if (q in 1..OmrTemplate.QUESTION_COUNT) map[q - 1] = opt
                 }
+                return map.entries.sortedBy { it.key }.map { it.key to it.value }
             }
-            val letters = input.uppercase().filter { it in "ABCD" }
+            val spacePairRegex = Regex("\\b(\\d{1,3})\\s+([A-Da-d])\\b")
+            val spaceMatches = spacePairRegex.findAll(input).toList()
+            if (spaceMatches.size >= 3) {
+                val map = linkedMapOf<Int, String>()
+                spaceMatches.forEach { m ->
+                    val q = m.groupValues[1].toIntOrNull() ?: return@forEach
+                    val opt = m.groupValues[2].uppercase()
+                    if (q in 1..OmrTemplate.QUESTION_COUNT) map[q - 1] = opt
+                }
+                return map.entries.sortedBy { it.key }.map { it.key to it.value }
+            }
+            // Pure letter stream fallback: skip prose/header lines (e.g. "ANSWER KEY BPSC SET C")
+            val filtered = input.lineSequence()
+                .map { it.trim() }
+                .filter { line ->
+                    line.isNotEmpty() &&
+                        line.uppercase().count { it in 'E'..'Z' } == 0
+                }
+                .joinToString("")
+            val source = filtered.ifEmpty { input }
+            val letters = source.uppercase().filter { it in "ABCD" }
             return letters.take(OmrTemplate.QUESTION_COUNT).mapIndexed { idx, ch ->
                 idx to ch.toString()
             }
